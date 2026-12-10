@@ -356,8 +356,9 @@ const PRE_GRACE_GONE = AUCTION_DISCONNECT_GRACE_MS - 2_000
   check(!registry.has(rooms[1].code), 'empty junk (no TV, no seats, no game) died at 10 minutes')
   check(registry.has(rooms[2].code), 'a single waiting seat keeps the full 3h TTL')
   check(!registry.has(staleD.code), 'an abandoned game with no TV expired at 3h')
-  // the timers died with the rooms (the M2 rule): the sweep cleared both
-  // stale handles on its way out — nothing is left to fire.
+  // the timers died with the rooms (the M2 rule): the sweep nulled both
+  // stale handles on its way out — pinned, not implied.
+  check(staleD.timer === null && staleD.graceTimer === null, 'the swept room has null fuses (M2 pinned)')
 }
 
 console.log('')

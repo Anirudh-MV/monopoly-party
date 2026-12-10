@@ -82,9 +82,13 @@ export function sweepIdleRooms(host: RoomHost): void {
     if (expired && room.hostSockets.size === 0) {
       // The room's timers must die with the room: a fuse left armed on a
       // deleted Room fires later against state nobody can reach, holding
-      // the object (and its snapshot) alive from beyond the grave.
+      // the object (and its snapshot) alive from beyond the grave. The
+      // fields are nulled too, so the room object reflects "no fuse" —
+      // and the clock checks can assert the clear on the swept rooms.
       if (room.timer) clearTimeout(room.timer)
+      room.timer = null
       if (room.graceTimer) clearTimeout(room.graceTimer)
+      room.graceTimer = null
       host.registry.delete(code)
       host.tokens.dropRoom(code)
       host.store.forget(code)

@@ -16,3 +16,7 @@ export const CODE_LEN = 5 // what the server mints
 export const CODE_MIN = 4 // what validation still accepts (legacy rooms)
 
 export const CODE_RE = new RegExp(`^[A-Z]{${CODE_MIN},${CODE_LEN}}$`)
+
+// What the join input shows as a placeholder: the first CODE_LEN letters
+// of the alphabet ("ABCDE") — self-updating if the length ever moves.
+export const CODE_PLACEHOLDER = CODE_CHARS.slice(0, CODE_LEN)

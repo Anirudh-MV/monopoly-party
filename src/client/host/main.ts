@@ -9,7 +9,7 @@ import { io } from 'socket.io-client'
 import QRCode from 'qrcode'
 import { BOARD, GROUP_COLORS, groupIndices, isStreet } from '../../shared/board.js'
 import { TOKENS } from '../../shared/tokens.js'
-import { CODE_RE } from '../../shared/codes.js'
+import { CODE_RE, CODE_LEN } from '../../shared/codes.js'
 import { avatarThumbnail } from '../tokens3d.js'
 import { debtBlurb, finalWorth, rentFor, roundOf } from '../../shared/rules.js'
 import { cardEffectLine } from '../../shared/card-effect.js'
@@ -436,7 +436,7 @@ function render(): void {
       <div class="mirrorbox">
         <p class="hint">The game is already running on another screen? Mirror it here:</p>
         <div class="mirrorform">
-          <input id="watchcode" maxlength="5" placeholder="ROOM CODE" autocomplete="off" spellcheck="false" />
+          <input id="watchcode" maxlength="${CODE_LEN}" placeholder="ROOM CODE" autocomplete="off" spellcheck="false" />
           <button class="chip" data-act="watch">Mirror</button>
         </div>
       </div>

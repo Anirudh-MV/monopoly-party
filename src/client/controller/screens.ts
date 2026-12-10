@@ -40,7 +40,7 @@ import {
 } from './state.js'
 import { $app, avathumb, breaksSetCopy, completesSetCopy, esc, manageButtons, meOf, wouldMakeCopy } from './shared.js'
 import { updateChrome } from './sheets.js'
-import { CODE_LEN } from '../../shared/codes.js'
+import { CODE_LEN, CODE_PLACEHOLDER } from '../../shared/codes.js'
 
 const preCode = (new URLSearchParams(location.search).get('code') ?? '')
   .toUpperCase()
@@ -83,7 +83,7 @@ export function renderJoin(): void {
         <h1>MONOPOLY PARTY</h1>
         <div class="card">
           <label>Room code</label>
-          <input id="code" maxlength="5" autocomplete="off" autocapitalize="characters" placeholder="ABCDE" value="${esc(preCode || getJoinCode())}" />
+          <input id="code" maxlength="${CODE_LEN}" autocomplete="off" autocapitalize="characters" placeholder="${CODE_PLACEHOLDER}" value="${esc(preCode || getJoinCode())}" />
           <label>Your name <span class="hint-inline">(no emojis)</span></label>
           <input id="name" maxlength="16" autocomplete="off" placeholder="e.g. Maya" value="${esc(getJoinName())}" />
           <button class="big primary" data-act="joinNext">Next — pick your piece</button>
