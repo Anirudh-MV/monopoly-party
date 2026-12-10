@@ -18,6 +18,7 @@
     "simulate": "tsx src/server/sim.ts",
     "scenarios": "tsx src/server/scenarios.ts",
     "remedy": "tsx src/server/remedy-check.ts",
+    "clockcheck": "tsx src/server/clock-check.ts",
     "smoke": "npm run build && node scripts/smoke.mjs",
     "malformed": "npm run build && node scripts/malformed.mjs",
     "typecheck": "tsc --noEmit"
