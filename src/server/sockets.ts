@@ -187,6 +187,11 @@ export function attach(io: IOServer, getJoinUrls: (code: string) => string[], sn
         const emptyJunk = room.hostSockets.size === 0 && room.players.length === 0 && !room.state
         const expired = now - room.lastActive > (emptyJunk ? EMPTY_ROOM_TTL_MS : ROOM_TTL_MS)
         if (expired && room.hostSockets.size === 0) {
+          // The room's timers must die with the room: a fuse left armed on a
+          // deleted Room fires later against state nobody can reach, holding
+          // the object (and its snapshot) alive from beyond the grave.
+          if (room.timer) clearTimeout(room.timer)
+          if (room.graceTimer) clearTimeout(room.graceTimer)
           rooms.delete(code)
           for (const [tok, ref] of playerTokens) if (ref.code === code) playerTokens.delete(tok)
           unlinkSnapshot(code)
