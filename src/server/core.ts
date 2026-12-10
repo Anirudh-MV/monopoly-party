@@ -6,11 +6,16 @@
 // top of it (clock → persist → lobby/god → sockets).
 
 import { randomUUID } from 'node:crypto'
-import type { Server as IOServer, Socket } from 'socket.io'
 import type { PlayerMeta } from '../shared/engine.js'
 import type { GameState, LobbyInfo, LobbyPlayer } from '../shared/types.js'
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ' // no I/O — they confuse party guests
+// The code length is a named constant (council ruling): every surface —
+// minting, validation, QR/TV display, client inputs — must source it,
+// never a hard-coded width. Phase-in note: the Director has ruled the
+// public instance moves to 5; that flip is its own commit so the
+// behavior change is visible in the history on its own.
+export const CODE_LEN = 4
 export const MAX_PLAYERS = 8
 export const MIN_PLAYERS = 2
 export const ROOM_TTL_MS = 3 * 60 * 60 * 1000
@@ -87,26 +92,23 @@ export interface SocketData {
   roomsCreated?: number
 }
 
-// The room registry and the socket-server reference are the module-level
-// state that predated the split, relocated here verbatim — the one shared
-// context every other module flows through (set once by attach()).
-export const rooms = new Map<string, Room>()
-export const playerTokens = new Map<string, { code: string; playerId: string }>()
-let ioRef: IOServer | null = null
-export function setIoRef(io: IOServer): void {
-  ioRef = io
-}
-export function getIoRef(): IOServer | null {
-  return ioRef
-}
+// The room registry, the rejoin-token index and the socket-server
+// reference were module-level state here before the port split. They
+// now live in the host adapters (ports.ts): a Map-backed Registry and
+// Tokens on Node, the room itself on a one-room-per-instance Durable
+// Object. Room logic never reaches for globals — it is handed a
+// RoomHost — so two rooms can never leak state into each other.
 
-function newCode(): string {
+function newCode(has: (code: string) => boolean): string {
   // The 24^4 space holds ~330k codes — a few hundred attempts all colliding
-  // means the map is effectively full. Fail (the handler acks {ok:false})
-  // instead of spinning forever.
+  // means the registry is effectively full. Fail (the handler acks {ok:false})
+  // instead of spinning forever. `has` is the registry view: the Node adapter
+  // passes its Map; a Durable Object gateway passes whatever uniqueness
+  // mechanism owns the code space (spec §6 — a code IS the DO's name, so a
+  // collision must be impossible, not just unlikely).
   for (let i = 0; i < 500; i++) {
-    const c = Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('')
-    if (!rooms.has(c)) return c
+    const c = Array.from({ length: CODE_LEN }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('')
+    if (!has(c)) return c
   }
   throw new Error('room code space exhausted')
 }
@@ -119,13 +121,14 @@ export function playerRoom(code: string, playerId: string): string {
 }
 
 // One room-minting path for create and reset, so the guards and defaults
-// can never drift apart.
+// can never drift apart. `has` is the registry's collision view.
 export function mintRoom(
   turnTimeoutMs: number = DEFAULT_TURN_TIMEOUT_MS,
   roundsCap: number = DEFAULT_ROUNDS_CAP,
+  has: (code: string) => boolean = () => false,
 ): Room {
   return {
-    code: newCode(),
+    code: newCode(has),
     hostToken: randomUUID(),
     hostPlayerId: null,
     turnTimeoutMs,

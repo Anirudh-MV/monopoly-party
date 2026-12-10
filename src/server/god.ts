@@ -2,22 +2,21 @@
 // Emergency operator controls for the TV host: rescue turns, edit wallets,
 // reassign properties, force reveals, export/import the whole game. The
 // handler body is the verbatim pre-split switch; sockets.ts registers it
-// on 'god:command' behind the same hostSockets gate.
+// on 'god:command' behind the same hostSockets gate. Threaded through the
+// RoomHost ports like every other room-logic module.
 
-import type { Server as IOServer, Socket } from 'socket.io'
 import { MAX_GAME_LOG, nextPlayer } from '../shared/engine.js'
 import { validGodCommand } from '../shared/validate.js'
 import type { GameState } from '../shared/types.js'
 import {
   playerRoom,
-  playerTokens,
   promoteHostOnDisconnect,
-  rooms,
   type Room,
   type SocketData,
 } from './core.js'
+import type { Conn, RoomHost } from './ports.js'
 import { broadcastGame, broadcastLobby, commit, forfeitSeat } from './clock.js'
-import { restoreRoomFromSnapshot, saveRoom, serializeRoom, validateSnapshot } from './persist.js'
+import { restoreRoomFromSnapshot, serializeRoom, validateSnapshot } from './persist.js'
 
 const MAX_LOG = MAX_GAME_LOG
 
@@ -26,24 +25,24 @@ function godLog(next: GameState, note: string): void {
   if (next.log.length > MAX_LOG) next.log.splice(0, next.log.length - MAX_LOG)
 }
 
-export function godMutate(io: IOServer, room: Room, note: string, fn: (s: GameState) => void): boolean {
+export function godMutate(host: RoomHost, room: Room, note: string, fn: (s: GameState) => void): boolean {
   // The tamper-proof TV console: clone, mutate, log, commit — the same one
   // commit path everything else uses (ungated by design: god is trusted).
-  return commit(room, io, '', (n: GameState) => {
+  return commit(room, host, '', (n: GameState) => {
     fn(n)
     godLog(n, note)
   }).ok
 }
 
 export function handleGodCommand(
-  io: IOServer,
-  socket: Socket,
+  host: RoomHost,
+  conn: Conn,
   data: SocketData,
   raw: unknown,
   ack?: (res: unknown) => void,
 ): void {
-  const room = data.code ? rooms.get(data.code) : undefined
-  if (!room || !room.hostSockets.has(socket.id)) {
+  const room = data.code ? host.registry.get(data.code) : undefined
+  if (!room || !room.hostSockets.has(conn.id)) {
     return ack?.({ ok: false, error: 'The god console is only available on the TV screen' })
   }
   // God payloads are validated like everything else — a hostile or
@@ -56,7 +55,7 @@ export function handleGodCommand(
     case 'skipTurn': {
       if (!s) return ack?.({ ok: false, error: 'No game running' })
       const skipped = s.players.find((p) => p.id === s.currentPlayerId)?.name ?? 'the current player'
-      godMutate(io, room, `skipped ${skipped}'s turn`, (n) => {
+      godMutate(host, room, `skipped ${skipped}'s turn`, (n) => {
         n.pendingPurchase = null
         n.pendingTax = null
         n.pendingCardDraw = null
@@ -80,7 +79,7 @@ export function handleGodCommand(
       if (!s) return ack?.({ ok: false, error: 'No game running' })
       const target = payload.playerId ?? s.currentPlayerId
       const name = s.players.find((p) => p.id === target)?.name ?? '?'
-      godMutate(io, room, `handed the turn back to ${name}`, (n) => {
+      godMutate(host, room, `handed the turn back to ${name}`, (n) => {
         n.currentPlayerId = target
         n.phase = 'ROLL'
         n.dice = null
@@ -101,7 +100,7 @@ export function handleGodCommand(
       if (!s) return ack?.({ ok: false, error: 'No game running' })
       const amount = Math.max(0, Math.floor(Number(payload.amount)))
       const name = s.players.find((p) => p.id === payload.playerId)?.name ?? '?'
-      godMutate(io, room, `set ${name}'s cash to $${amount}`, (n) => {
+      godMutate(host, room, `set ${name}'s cash to $${amount}`, (n) => {
         const p = n.players.find((q) => q.id === payload.playerId)
         if (p) p.cash = amount
       })
@@ -112,7 +111,7 @@ export function handleGodCommand(
       if (!s) return ack?.({ ok: false, error: 'No game running' })
       const pos = Math.max(0, Math.min(39, Math.floor(Number(payload.pos))))
       const name = s.players.find((p) => p.id === payload.playerId)?.name ?? '?'
-      godMutate(io, room, `moved ${name} to ${pos === 10 && payload.jail ? 'jail' : `space ${pos}`}`, (n) => {
+      godMutate(host, room, `moved ${name} to ${pos === 10 && payload.jail ? 'jail' : `space ${pos}`}`, (n) => {
         const p = n.players.find((q) => q.id === payload.playerId)
         if (p) {
           p.pos = pos
@@ -128,7 +127,7 @@ export function handleGodCommand(
     case 'setJail': {
       if (!s) return ack?.({ ok: false, error: 'No game running' })
       const name = s.players.find((p) => p.id === payload.playerId)?.name ?? '?'
-      godMutate(io, room, `${payload.jail ? 'jailed' : 'released'} ${name}`, (n) => {
+      godMutate(host, room, `${payload.jail ? 'jailed' : 'released'} ${name}`, (n) => {
         const p = n.players.find((q) => q.id === payload.playerId)
         if (p) {
           p.jail = payload.jail
@@ -145,7 +144,7 @@ export function handleGodCommand(
       if (!s) return ack?.({ ok: false, error: 'No game running' })
       const count = Math.max(0, Math.min(5, Math.floor(Number(payload.count))))
       const name = s.players.find((p) => p.id === payload.playerId)?.name ?? '?'
-      godMutate(io, room, `set ${name}'s jail cards to ${count}`, (n) => {
+      godMutate(host, room, `set ${name}'s jail cards to ${count}`, (n) => {
         const p = n.players.find((q) => q.id === payload.playerId)
         if (p) p.jailCards = count
       })
@@ -157,7 +156,7 @@ export function handleGodCommand(
       const st = s.props[payload.space]
       if (!st) return ack?.({ ok: false, error: 'Not a purchasable space' })
       const ownerName = payload.owner ? (s.players.find((p) => p.id === payload.owner)?.name ?? 'a player') : 'the bank'
-      godMutate(io, room, `gave space ${payload.space} to ${ownerName}`, (n) => {
+      godMutate(host, room, `gave space ${payload.space} to ${ownerName}`, (n) => {
         const t = n.props[payload.space]
         if (t) t.owner = payload.owner
       })
@@ -169,7 +168,7 @@ export function handleGodCommand(
       const st = s.props[payload.space]
       if (!st) return ack?.({ ok: false, error: 'Not a street' })
       const count = Math.max(0, Math.min(5, Math.floor(Number(payload.count))))
-      godMutate(io, room, `set space ${payload.space} to ${count === 5 ? 'hotel' : `${count} house(s)`}`, (n) => {
+      godMutate(host, room, `set space ${payload.space} to ${count === 5 ? 'hotel' : `${count} house(s)`}`, (n) => {
         const t = n.props[payload.space]
         if (t) t.houses = count
       })
@@ -180,7 +179,7 @@ export function handleGodCommand(
       if (!s) return ack?.({ ok: false, error: 'No game running' })
       const st = s.props[payload.space]
       if (!st) return ack?.({ ok: false, error: 'Not a purchasable space' })
-      godMutate(io, room, `${payload.mortgaged ? 'mortgaged' : 'lifted the mortgage on'} space ${payload.space}`, (n) => {
+      godMutate(host, room, `${payload.mortgaged ? 'mortgaged' : 'lifted the mortgage on'} space ${payload.space}`, (n) => {
         const t = n.props[payload.space]
         if (t) t.mortgaged = payload.mortgaged
       })
@@ -195,7 +194,7 @@ export function handleGodCommand(
       if (s.debt) return ack?.({ ok: false, error: 'A debt is pending — it must settle first' })
       if (s.pendingJail) return ack?.({ ok: false, error: 'An arrest is pending — it must resolve first' })
       const name = s.players.find((p) => p.id === s.currentPlayerId)?.name ?? '?'
-      godMutate(io, room, `forced a ${payload.deck === 'chest' ? 'Community Chest' : 'Chance'} draw for ${name}`, (n) => {
+      godMutate(host, room, `forced a ${payload.deck === 'chest' ? 'Community Chest' : 'Chance'} draw for ${name}`, (n) => {
         n.pendingPurchase = null
         n.pendingTax = null
         const cur = n.players.find((q) => q.id === n.currentPlayerId)
@@ -214,10 +213,9 @@ export function handleGodCommand(
       // The in-progress decision re-arms with the new duration.
       room.timerKey = null
       if (s) {
-        godMutate(io, room, `decision timer ${ms === 0 ? 'disabled' : `set to ${Math.round(ms / 1000)}s`}`, () => {})
+        godMutate(host, room, `decision timer ${ms === 0 ? 'disabled' : `set to ${Math.round(ms / 1000)}s`}`, () => {})
       } else {
-        broadcastLobby(io, room)
-        void saveRoom(room)
+        broadcastLobby(host, room)
       }
       return ack?.({ ok: true })
     }
@@ -227,7 +225,7 @@ export function handleGodCommand(
       const winner = payload.winner
         ? (s.players.find((p) => p.id === payload.winner)?.name ?? 'nobody')
         : (s.players.find((p) => p.id === s.winner)?.name ?? 'nobody')
-      godMutate(io, room, `ended the game — ${winner} wins`, (n) => {
+      godMutate(host, room, `ended the game — ${winner} wins`, (n) => {
         const w = payload.winner ?? n.winner
         n.phase = 'GAME_OVER'
         n.winner = w
@@ -257,7 +255,7 @@ export function handleGodCommand(
       // before the one broadcast ships the new state.
       const res = commit(
         room,
-        io,
+        host,
         payload.playerId,
         (n) => forfeitSeat(n, payload.playerId, `The host removed ${target.name} — their properties go under the hammer`),
         { broadcast: false },
@@ -267,10 +265,10 @@ export function handleGodCommand(
       // with the seat, the rejoin token is destroyed.
       const entry = room.players.find((e) => e.meta.id === payload.playerId)
       if (entry) {
-        playerTokens.delete(entry.token)
-        const kicked = entry.socketId != null ? io.sockets.sockets.get(entry.socketId) : undefined
+        host.tokens.drop(entry.token)
+        const kicked = entry.socketId != null ? host.hub.getConn(entry.socketId) : undefined
         if (kicked) {
-          const td = kicked.data as SocketData
+          const td = kicked.data
           if (td.code === room.code && td.playerId === payload.playerId) {
             td.code = undefined
             td.role = undefined
@@ -283,7 +281,7 @@ export function handleGodCommand(
         entry.disconnectedAt = Date.now()
         if (room.hostPlayerId === payload.playerId) promoteHostOnDisconnect(room)
       }
-      broadcastGame(io, room)
+      broadcastGame(host, room)
       return ack?.({ ok: true })
     }
 
@@ -298,13 +296,12 @@ export function handleGodCommand(
       if (!snap) {
         return ack?.({ ok: false, error: 'That file is not a valid game snapshot' })
       }
-      restoreRoomFromSnapshot(room, snap)
+      restoreRoomFromSnapshot(room, snap, host)
       if (room.state) {
         godLog(room.state, 'imported a game snapshot')
-        broadcastGame(io, room)
+        broadcastGame(host, room)
       } else {
-        broadcastLobby(io, room)
-        void saveRoom(room)
+        broadcastLobby(host, room)
       }
       return ack?.({ ok: true })
     }

@@ -1,15 +1,13 @@
-// ── Room snapshots ──
-// Every state change is persisted to disk, so a dev restart never ends the
-// party: on boot the rooms come back and phones rejoin via their tokens.
-// The same serialization powers the god console's export/import. Validation
-// lives here too — a boot restore and a god import get the same treatment:
-// every renderable field is checked and normalized BEFORE anything reaches
-// a room, a client, or the disk.
+// ── Room snapshots: the shared format ──
+// The snapshot (serializeRoom → validateSnapshot → restoreRoomFromSnapshot)
+// is the ONE persistence format: the god console's export/import, the Node
+// boot restore and a future Durable Object's storage row all speak it.
+// Validation lives here too — a boot restore and a god import get the same
+// treatment: every renderable field is checked and normalized BEFORE
+// anything reaches a room, a client, or a disk. The Node fs store itself
+// (coalesced writes, the boot scan) lives in node-store.ts; a DO's SQLite
+// store implements the same Store port.
 
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
-import * as fsp from 'node:fs/promises'
-import path from 'node:path'
 import { ALL_CARDS } from '../shared/cards.js'
 import { TOKENS, stripEmoji } from '../shared/tokens.js'
 import { COLORS } from '../shared/colors.js'
@@ -22,15 +20,8 @@ import type {
   TradeOffer,
   TradeSide,
 } from '../shared/types.js'
-import {
-  DEFAULT_ROUNDS_CAP,
-  DEFAULT_TURN_TIMEOUT_MS,
-  MAX_PLAYERS,
-  MIN_PLAYERS,
-  playerTokens,
-  rooms,
-  type Room,
-} from './core.js'
+import { DEFAULT_TURN_TIMEOUT_MS, MAX_PLAYERS, MIN_PLAYERS, type Room } from './core.js'
+import type { RoomHost } from './ports.js'
 
 const MAX_LOG = MAX_GAME_LOG // must equal the engine's cap: a god export of any live game has to survive god import
 
@@ -55,152 +46,6 @@ export function serializeRoom(room: Room): RoomSnapshot {
     roundsCap: room.roundsCap,
     players: room.players.map((e) => ({ meta: e.meta, token: e.token })),
     state: room.state,
-  }
-}
-
-let SNAP_DIR = 'snapshots'
-
-// The boot path sets the directory before loading (attach() wires it).
-export function setSnapDir(dir: string): void {
-  SNAP_DIR = dir
-}
-
-// Serialized, atomic snapshot writes. Rooms are marked dirty and flushed in
-// batches: one write in flight at a time, each written to a temp file and
-// renamed into place — so bursts of updates coalesce, and a crash mid-write
-// can never leave a half-written JSON behind for the restore to choke on.
-const dirtyRooms = new Set<Room>()
-let flushing = false
-let flushChain: Promise<void> = Promise.resolve()
-
-function flushSnapshot(room: Room): Promise<void> {
-  const file = path.join(SNAP_DIR, `${room.code}.json`)
-  const tmp = `${file}.tmp`
-  return fsp
-    .mkdir(SNAP_DIR, { recursive: true })
-    .then(() => fsp.writeFile(tmp, JSON.stringify(serializeRoom(room))))
-    .then(() => fsp.rename(tmp, file))
-}
-
-export function saveRoom(room: Room): void {
-  dirtyRooms.add(room)
-  if (flushing) return // a flush is already draining — this mark rides it
-  flushing = true
-  flushChain = flushChain
-    .then(async () => {
-      // Let a burst of updates coalesce before the first disk write.
-      await new Promise((r) => setTimeout(r, 250))
-      while (dirtyRooms.size > 0) {
-        const batch = [...dirtyRooms]
-        dirtyRooms.clear()
-        for (const r of batch) {
-          // a room dissolved mid-flush (lobby reset) must not resurrect its
-          // snapshot after the unlink — skip anything no longer registered
-          if (!rooms.has(r.code)) continue
-          try {
-            await flushSnapshot(r)
-          } catch (e) {
-            console.error(`[snapshots] failed to save ${r.code}:`, e)
-          }
-        }
-      }
-    })
-    .catch(() => {})
-    .finally(() => {
-      flushing = false
-      // anything marked while the last write was closing gets a new flush
-      if (dirtyRooms.size > 0) {
-        const first = dirtyRooms.values().next().value
-        if (first) saveRoom(first)
-      }
-    })
-}
-
-// Room dissolution (lobby reset) and idle-room cleanup both unlink the
-// snapshot file; the reset additionally drops the room from the pending
-// save set BEFORE unlinking, or the 250ms coalescing flush resurrects it.
-export function forgetRoom(room: Room): void {
-  dirtyRooms.delete(room)
-  try {
-    unlinkSync(path.join(SNAP_DIR, `${room.code}.json`))
-  } catch {
-    /* already gone */
-  }
-}
-
-export function unlinkSnapshot(code: string): void {
-  try {
-    unlinkSync(path.join(SNAP_DIR, `${code}.json`))
-  } catch {
-    /* already gone */
-  }
-}
-
-// The boot restore: rooms come back from disk before the first socket
-// arrives. Called by attach() right after the snapshot dir is set.
-export function loadSnapshots(): void {
-  try {
-    mkdirSync(SNAP_DIR, { recursive: true })
-    // Orphaned temp files from a crash mid-write are never valid state.
-    for (const f of readdirSync(SNAP_DIR).filter((x) => x.endsWith('.tmp'))) {
-      try {
-        unlinkSync(path.join(SNAP_DIR, f))
-      } catch {
-        /* already gone */
-      }
-    }
-    for (const f of readdirSync(SNAP_DIR).filter((x) => x.endsWith('.json'))) {
-      try {
-        const raw: unknown = JSON.parse(readFileSync(path.join(SNAP_DIR, f), 'utf8'))
-        // Boot restore gets the same treatment as a god import: every
-        // renderable field is validated and normalized BEFORE anything
-        // reaches a room, a client, or the disk. The one relaxation: a
-        // live party's lobby may hold a single waiting phone, so the boot
-        // accepts 1-seat lobbies (a 0-seat record is create-spam junk —
-        // the TTL's own definition — and still quarantines).
-        const snap = validateSnapshot(raw, { minSeats: 1 })
-        if (!snap) throw new Error('failed snapshot validation')
-        if (!validCode(snap.code)) throw new Error('snapshot carries no usable room code')
-        const room: Room = {
-          code: snap.code,
-          hostToken: '', // restoreRoomFromSnapshot never touches the host
-          // token (a same-room god import keeps the live TV's), so the
-          // boot applies the snapshot's own identity here.
-          hostPlayerId: null,
-          turnTimeoutMs: DEFAULT_TURN_TIMEOUT_MS,
-          roundsCap: DEFAULT_ROUNDS_CAP,
-          state: null,
-          hostSockets: new Set(),
-          players: [],
-          lastActive: Date.now(),
-          timer: null,
-          timerKey: null,
-          watchdogBusy: false,
-          graceTimer: null,
-          graceKey: null,
-        }
-        restoreRoomFromSnapshot(room, snap)
-        room.hostToken = snap.hostToken
-        rooms.set(room.code, room)
-        console.log(
-          `[snapshots] restored room ${room.code} (${room.players.length} players, ${room.state ? `turn ${room.state.turn}` : 'lobby'})`,
-        )
-      } catch (e) {
-        // QUARANTINE, never delete — these are party records. The file is
-        // renamed out of the boot path with a .bad suffix (a crashed
-        // half-write, a corrupt or tampered JSON — all the same here) and
-        // the boot continues with the rest.
-        const why = e instanceof Error ? e.message : String(e)
-        try {
-          renameSync(path.join(SNAP_DIR, f), path.join(SNAP_DIR, `${f}.bad`))
-          console.error(`[snapshots] quarantined ${f} (${why}) — boot continues`)
-        } catch {
-          console.error(`[snapshots] failed to restore ${f} and could not quarantine it:`, why)
-        }
-      }
-    }
-  } catch {
-    /* no snapshot dir yet — fine */
   }
 }
 
@@ -291,7 +136,7 @@ export function validateSnapshot(raw: unknown, opts: { minSeats?: number } = {})
     const metaOut: PlayerMeta = { id, name, color, token: piece }
     metas.set(id, metaOut)
     usedPieces.add(piece)
-    const rejoin = snapStr((e as { token?: unknown }).token, 64) ?? randomUUID()
+    const rejoin = snapStr((e as { token?: unknown }).token, 64) ?? crypto.randomUUID()
     players.push({ meta: metaOut, token: rejoin })
   }
 
@@ -501,11 +346,12 @@ export function validateSnapshot(raw: unknown, opts: { minSeats?: number } = {})
 
 // Consumes a snapshot that validateSnapshot already accepted — every field
 // is known-safe. Same-room imports keep live sockets attached to seats that
-// survive.
-export function restoreRoomFromSnapshot(room: Room, snap: RoomSnapshot): boolean {
+// survive. The host's token index and the two fuses route through the
+// host's ports (a DO re-keys its own seats and drops its own alarm).
+export function restoreRoomFromSnapshot(room: Room, snap: RoomSnapshot, host: RoomHost): boolean {
   const prevConnected = new Map(room.players.map((e) => [e.meta.id, e.socketId]))
   // re-key rejoin tokens to the incoming seats
-  for (const [tok, ref] of playerTokens) if (ref.code === room.code) playerTokens.delete(tok)
+  host.tokens.dropRoom(room.code)
   room.hostPlayerId = snap.hostPlayerId
   room.turnTimeoutMs = snap.turnTimeoutMs
   room.roundsCap = snap.roundsCap
@@ -516,34 +362,13 @@ export function restoreRoomFromSnapshot(room: Room, snap: RoomSnapshot): boolean
     socketId: prevConnected.get(e.meta.id) ?? null,
     disconnectedAt: null,
   }))
-  for (const e of room.players) playerTokens.set(e.token, { code: room.code, playerId: e.meta.id })
+  for (const e of room.players) host.tokens.set(e.token, { code: room.code, playerId: e.meta.id })
   room.state = snap.state
   // The imported state's deadline timer is stale by definition: drop it so
   // the next broadcast re-arms the real decision with a fresh clock.
-  if (room.timer) clearTimeout(room.timer)
-  room.timer = null
+  host.clock.disarmDeadline(room)
   room.timerKey = null
-  if (room.graceTimer) clearTimeout(room.graceTimer)
-  room.graceTimer = null
+  host.clock.disarmGrace(room)
   room.graceKey = null
   return true
-}
-
-// Flush pending snapshot writes right now — called on SIGTERM/SIGINT so a
-// systemd restart can never lose a move that was already acknowledged.
-export async function flushSnapshots(): Promise<void> {
-  try {
-    await flushChain.catch(() => {})
-    const batch = [...dirtyRooms]
-    dirtyRooms.clear()
-    for (const r of batch) {
-      try {
-        await flushSnapshot(r)
-      } catch (e) {
-        console.error(`[snapshots] failed to save ${r.code}:`, e)
-      }
-    }
-  } catch {
-    /* nothing more we can do at shutdown */
-  }
 }

@@ -1,29 +1,35 @@
-// ── Socket wiring ──
-// attach() is the composition point: it records the io server, points the
-// snapshot layer at its directory and boots the restore, then registers
-// the one connection handler — per-socket rate limiting, the safe()
-// registrar, the event surface (lobby lifecycle lives in lobby.ts, the
-// god console in god.ts, the game-action ingress below), the disconnect
-// bookkeeping and the idle-room cleanup.
+// ── The Node adapter: socket wiring + the host's ports ──
+// attach() is the composition point: it builds the RoomHost — the
+// socket.io-backed Hub, the Map-backed Registry and Tokens, the fs Store
+// (node-store.ts) and the two-setTimeout Clock — then boots the snapshot
+// restore and registers the one connection handler: per-socket rate
+// limiting, the safe() registrar, the event surface (lobby lifecycle
+// lives in lobby.ts, the god console in god.ts, the game-action ingress
+// below), the disconnect bookkeeping and the idle-room cleanup.
+//
+// A Durable Object adapter implements the same four ports (hibernatable
+// WebSockets, the room itself as the registry, SQLite rows, one
+// multiplexed alarm) and reuses every handler body unchanged.
 
 import type { Server as IOServer, Socket } from 'socket.io'
 import { validAction } from '../shared/validate.js'
 import {
   EMPTY_ROOM_TTL_MS,
+  hostRoom,
+  playerRoom,
   RATE_CAPACITY,
   RATE_EXHAUSTION_MS,
   RATE_REFILL_PER_SEC,
   ROOM_TTL_MS,
   isCurrentConnection,
-  playerTokens,
   promoteHostOnDisconnect,
-  rooms,
-  safe,
-  setIoRef,
+  type Room,
   type SocketData,
+  safe,
 } from './core.js'
-import { broadcast, commit } from './clock.js'
-import { loadSnapshots, setSnapDir, unlinkSnapshot } from './persist.js'
+import type { Clock, ClockedDecision, Conn, Hub, Registry, RoomHost, Tokens } from './ports.js'
+import { broadcast, fireAuctionGrace, fireDeadline, commit } from './clock.js'
+import { flushSnapshots, loadSnapshots, makeNodeStore, setSnapDir } from './node-store.js'
 import {
   applySettings,
   createRoom,
@@ -42,14 +48,139 @@ import {
 } from './lobby.js'
 import { handleGodCommand } from './god.js'
 
+// socket.io's Socket wrapped in the transport-neutral Conn shape. The
+// data object is the socket's own (mutations to its fields propagate);
+// join/leave discard socket.io's chainable return.
+function toConn(s: Socket): Conn {
+  return {
+    id: s.id,
+    data: s.data as SocketData,
+    emit: (ev, data) => {
+      s.emit(ev, data)
+    },
+    join: (room) => {
+      void s.join(room)
+    },
+    leave: (room) => {
+      void s.leave(room)
+    },
+  }
+}
+
+// Idle-room cleanup so a night of partying doesn't leak memory. Empty
+// rooms die fast (10 min) as long as no TV is watching them; real rooms
+// keep the 3-hour TTL measured from the last HUMAN action. A TV that is
+// still attached keeps its room alive forever (its heartbeat events
+// touch lastActive; and even a quiet TV holds hostSockets non-empty —
+// the sweep never takes a room somebody is watching). Exported so the
+// clock checks can pin both rules with fake timestamps.
+export function sweepIdleRooms(host: RoomHost): void {
+  const now = Date.now()
+  for (const [code, room] of host.registry.entries()) {
+    const emptyJunk = room.hostSockets.size === 0 && room.players.length === 0 && !room.state
+    const expired = now - room.lastActive > (emptyJunk ? EMPTY_ROOM_TTL_MS : ROOM_TTL_MS)
+    if (expired && room.hostSockets.size === 0) {
+      // The room's timers must die with the room: a fuse left armed on a
+      // deleted Room fires later against state nobody can reach, holding
+      // the object (and its snapshot) alive from beyond the grave.
+      if (room.timer) clearTimeout(room.timer)
+      if (room.graceTimer) clearTimeout(room.graceTimer)
+      host.registry.delete(code)
+      host.tokens.dropRoom(code)
+      host.store.forget(code)
+    }
+  }
+}
+
 export function attach(io: IOServer, getJoinUrls: (code: string) => string[], snapshotDir = 'snapshots'): void {
-  setIoRef(io)
+  // ── The host's ports (ports.ts defines the seams) ──
+  const roomMap = new Map<string, Room>()
+  const registry: Registry = {
+    get: (code) => roomMap.get(code),
+    set: (room) => {
+      roomMap.set(room.code, room)
+    },
+    delete: (code) => {
+      roomMap.delete(code)
+    },
+    has: (code) => roomMap.has(code),
+    get size() {
+      return roomMap.size
+    },
+    entries: () => roomMap.entries(),
+  }
+
+  const tokenMap = new Map<string, { code: string; playerId: string }>()
+  const tokens: Tokens = {
+    find: (t) => tokenMap.get(t),
+    set: (t, ref) => {
+      tokenMap.set(t, ref)
+    },
+    drop: (t) => {
+      tokenMap.delete(t)
+    },
+    dropRoom: (code) => {
+      for (const [tok, ref] of tokenMap) if (ref.code === code) tokenMap.delete(tok)
+    },
+  }
+
+  const hub: Hub = {
+    toHosts: (code, ev, data) => {
+      io.to(hostRoom(code)).emit(ev, data)
+    },
+    toPlayer: (code, pid, ev, data) => {
+      io.to(playerRoom(code, pid)).emit(ev, data)
+    },
+    getConn: (sid) => {
+      const s = io.sockets.sockets.get(sid)
+      return s ? toConn(s) : undefined
+    },
+    hostChannel: (code) => {
+      const ids = io.sockets.adapter.rooms.get(hostRoom(code)) ?? new Set<string>()
+      const out: Conn[] = []
+      for (const sid of ids) {
+        const s = io.sockets.sockets.get(sid)
+        if (s) out.push(toConn(s))
+      }
+      return out
+    },
+  }
+
+  const store = makeNodeStore(registry)
   setSnapDir(snapshotDir)
-  loadSnapshots()
+
+  // The two fuses as they run on Node: one real timer each, exactly the
+  // clear-and-re-arm shape clock.ts had before the port split. `host` is
+  // assigned immediately below; a fuse can only fire once attach() has
+  // registered handlers, so the late binding is safe by construction.
+  let host!: RoomHost
+  const clock: Clock = {
+    armDeadline: (room, decision: ClockedDecision, at) => {
+      if (room.timer) clearTimeout(room.timer)
+      room.timer = setTimeout(() => fireDeadline(room, host, decision), Math.max(0, at - Date.now()))
+    },
+    disarmDeadline: (room) => {
+      if (room.timer) clearTimeout(room.timer)
+      room.timer = null
+    },
+    armGrace: (room, at) => {
+      if (room.graceTimer) clearTimeout(room.graceTimer)
+      room.graceTimer = setTimeout(() => fireAuctionGrace(room, host), Math.max(0, at - Date.now()))
+    },
+    disarmGrace: (room) => {
+      if (room.graceTimer) clearTimeout(room.graceTimer)
+      room.graceTimer = null
+    },
+  }
+
+  host = { hub, registry, tokens, store, clock }
+  loadSnapshots(host)
+
   io.on('connection', (socket: Socket) => {
+    const conn = toConn(socket)
     const data = socket.data as SocketData
     socket.onAny(() => {
-      const room = data.code ? rooms.get(data.code) : undefined
+      const room = data.code ? registry.get(data.code) : undefined
       if (room) room.lastActive = Date.now()
     })
 
@@ -105,32 +236,32 @@ export function attach(io: IOServer, getJoinUrls: (code: string) => string[], sn
     }
 
     // ── TV ──
-    on('room:create', (_raw: unknown, ack?: (res: unknown) => void) => createRoom(io, socket, data, ack, getJoinUrls))
-    on('room:hostJoin', (raw: unknown, ack?: (res: unknown) => void) => hostJoin(io, socket, data, raw, ack, getJoinUrls))
-    on('room:watch', (raw: unknown, ack?: (res: unknown) => void) => watchRoom(io, socket, data, raw, ack, getJoinUrls))
+    on('room:create', (_raw: unknown, ack?: (res: unknown) => void) => createRoom(host, conn, data, ack, getJoinUrls))
+    on('room:hostJoin', (raw: unknown, ack?: (res: unknown) => void) => hostJoin(host, conn, data, raw, ack, getJoinUrls))
+    on('room:watch', (raw: unknown, ack?: (res: unknown) => void) => watchRoom(host, conn, data, raw, ack, getJoinUrls))
 
     // ── Phones ──
-    on('room:join', (raw: unknown, ack?: (res: unknown) => void) => joinRoom(io, socket, data, raw, ack))
-    on('room:rejoin', (raw: unknown, ack?: (res: unknown) => void) => rejoinRoom(io, socket, data, raw, ack))
-    on('room:leave', (_raw: unknown, ack?: (res: unknown) => void) => leaveRoom(io, socket, data, ack))
-    on('room:setPiece', (raw: unknown, ack?: (res: unknown) => void) => setPiece(io, socket, data, raw, ack))
-    on('room:setColor', (raw: unknown, ack?: (res: unknown) => void) => setColor(io, socket, data, raw, ack))
-    on('room:rename', (raw: unknown, ack?: (res: unknown) => void) => renameSelf(io, socket, data, raw, ack))
-    on('room:kick', (raw: unknown, ack?: (res: unknown) => void) => kickFromLobby(io, socket, data, raw, ack))
+    on('room:join', (raw: unknown, ack?: (res: unknown) => void) => joinRoom(host, conn, data, raw, ack))
+    on('room:rejoin', (raw: unknown, ack?: (res: unknown) => void) => rejoinRoom(host, conn, data, raw, ack))
+    on('room:leave', (_raw: unknown, ack?: (res: unknown) => void) => leaveRoom(host, conn, data, ack))
+    on('room:setPiece', (raw: unknown, ack?: (res: unknown) => void) => setPiece(host, conn, data, raw, ack))
+    on('room:setColor', (raw: unknown, ack?: (res: unknown) => void) => setColor(host, conn, data, raw, ack))
+    on('room:rename', (raw: unknown, ack?: (res: unknown) => void) => renameSelf(host, conn, data, raw, ack))
+    on('room:kick', (raw: unknown, ack?: (res: unknown) => void) => kickFromLobby(host, conn, data, raw, ack))
 
     // ── Party host powers ──
-    on('game:handOver', (raw: unknown, ack?: (res: unknown) => void) => handOver(io, socket, data, raw, ack))
-    on('room:reset', (_raw: unknown, ack?: (res: unknown) => void) => resetRoom(io, socket, data, ack, getJoinUrls))
+    on('game:handOver', (raw: unknown, ack?: (res: unknown) => void) => handOver(host, conn, data, raw, ack))
+    on('room:reset', (_raw: unknown, ack?: (res: unknown) => void) => resetRoom(host, conn, data, ack, getJoinUrls))
 
     // ── Game flow ──
-    on('game:start', (_raw: unknown, ack?: (res: unknown) => void) => startGame(io, socket, data, ack))
+    on('game:start', (_raw: unknown, ack?: (res: unknown) => void) => startGame(host, conn, data, ack))
 
     on('game:action', (raw: unknown, ack?: (res: unknown) => void) => {
       // The engine is I/O-free and trusts its inputs; the boundary check
       // here is what makes that safe. Nothing malformed reaches applyAction.
       const action = validAction(raw)
       if (!action) return ack?.({ ok: false, error: 'Malformed action' })
-      const room = data.code ? rooms.get(data.code) : undefined
+      const room = data.code ? registry.get(data.code) : undefined
       if (!room?.state) return ack?.({ ok: false, error: 'No game running' })
       if (!isCurrentConnection(room, data, socket.id) || !data.playerId) {
         return ack?.({ ok: false, error: 'Players only' })
@@ -142,21 +273,21 @@ export function attach(io: IOServer, getJoinUrls: (code: string) => string[], sn
       // state copy); the reducer still enforces legality behind it, so the
       // phone sees byte-identical rejections either way.
       room.lastActive = Date.now()
-      const res = commit(room, io, data.playerId, action, { gate: true })
+      const res = commit(room, host, data.playerId, action, { gate: true })
       if (!res.ok) return ack?.({ ok: false, error: res.error })
 
       ack?.({ ok: true })
     })
 
     // ── Host lobby settings ──
-    on('room:settings', (raw: unknown, ack?: (res: unknown) => void) => applySettings(io, socket, data, raw, ack))
+    on('room:settings', (raw: unknown, ack?: (res: unknown) => void) => applySettings(host, conn, data, raw, ack))
 
     // ── God console (TV hosts only) ──
-    on('god:command', (raw: unknown, ack?: (res: unknown) => void) => handleGodCommand(io, socket, data, raw, ack))
+    on('god:command', (raw: unknown, ack?: (res: unknown) => void) => handleGodCommand(host, conn, data, raw, ack))
 
     socket.on('disconnect', () => {
       safe('disconnect', undefined, () => {
-        const room = data.code ? rooms.get(data.code) : undefined
+        const room = data.code ? registry.get(data.code) : undefined
         if (!room) return
         if (data.role === 'host') room.hostSockets.delete(socket.id)
         if (data.role === 'player') {
@@ -172,7 +303,7 @@ export function attach(io: IOServer, getJoinUrls: (code: string) => string[], sn
           // The party crown never goes dark: hand it down the queue.
           if (wasCurrent && data.playerId === room.hostPlayerId) promoteHostOnDisconnect(room)
         }
-        broadcast(room, io)
+        broadcast(room, host)
       })
     })
   })
@@ -181,22 +312,8 @@ export function attach(io: IOServer, getJoinUrls: (code: string) => string[], sn
   // rooms die fast (10 min) as long as no TV is watching them; real rooms
   // keep the 3-hour TTL measured from the last HUMAN action.
   setInterval(() => {
-    safe('idle-room cleanup', undefined, () => {
-      const now = Date.now()
-      for (const [code, room] of rooms) {
-        const emptyJunk = room.hostSockets.size === 0 && room.players.length === 0 && !room.state
-        const expired = now - room.lastActive > (emptyJunk ? EMPTY_ROOM_TTL_MS : ROOM_TTL_MS)
-        if (expired && room.hostSockets.size === 0) {
-          // The room's timers must die with the room: a fuse left armed on a
-          // deleted Room fires later against state nobody can reach, holding
-          // the object (and its snapshot) alive from beyond the grave.
-          if (room.timer) clearTimeout(room.timer)
-          if (room.graceTimer) clearTimeout(room.graceTimer)
-          rooms.delete(code)
-          for (const [tok, ref] of playerTokens) if (ref.code === code) playerTokens.delete(tok)
-          unlinkSnapshot(code)
-        }
-      }
-    })
+    safe('idle-room cleanup', undefined, () => sweepIdleRooms(host))
   }, 5 * 60 * 1000).unref?.()
 }
+
+export { flushSnapshots }

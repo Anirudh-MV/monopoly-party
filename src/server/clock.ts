@@ -9,8 +9,16 @@
 // Also lives here, as state-transition plays on behalf of a seat:
 //   - forfeitSeat   — the one estate rule (voluntary exit / god kick)
 //   - remedyActionsFor — the watchdog's rescue table (exported for checks)
+//
+// Host threading: every function takes the RoomHost (ports.ts) instead of
+// reaching for module globals. The two fuses are computed HERE — the dedup
+// keys (timerKey/graceKey), the state's deadline fields, the fire bodies —
+// and only the mechanism (setTimeout on Node, one multiplexed alarm on a
+// Durable Object) lives in the adapter's Clock implementation. Fuse-order
+// note for the DO's runDue: on an exact tie the deadline fires first
+// (its timer is registered first on Node), and the grace pass then no-ops
+// against whatever the deadline committed — preserve that order.
 
-import type { Server as IOServer } from 'socket.io'
 import {
   applyAction,
   declareBankruptcy,
@@ -26,14 +34,11 @@ import {
   AUCTION_DISCONNECT_GRACE_MS,
   AUCTION_IDLE_MS,
   AUCTION_OPEN_MS,
-  getIoRef,
-  hostRoom,
   lobbyInfo,
-  playerRoom,
   type Room,
   safe,
 } from './core.js'
-import { saveRoom } from './persist.js'
+import type { ClockedDecision, Mutate, RoomHost } from './ports.js'
 
 const MAX_LOG = MAX_GAME_LOG
 
@@ -51,11 +56,14 @@ const MAX_LOG = MAX_GAME_LOG
 // console), forfeits, decision-clock auto-actions and imports deliberately
 // bypass the gate — the reducer still enforces legality on every path, so
 // the gate is an optimization, not a second source of truth.
+//
+// `host` null (the scenario suites) means commit() runs its core — clone,
+// apply, commit — with no broadcast, no timers, no disk writes.
 export function commit(
   room: Room,
-  io: IOServer | null,
+  host: RoomHost | null,
   actor: string,
-  mutate: Action | Array<[string, Action]> | ((s: GameState) => Result | void),
+  mutate: Mutate,
   opts: { broadcast?: boolean; gate?: boolean } = {},
 ): Result {
   const cur = room.state
@@ -88,18 +96,18 @@ export function commit(
   }
   if (!res.ok) return res
   room.state = next
-  if (opts.broadcast !== false && io) broadcastGame(io, room)
+  if (opts.broadcast !== false && host) broadcastGame(host, room)
   return { ok: true }
 }
 
-export function broadcastLobby(io: IOServer, room: Room): void {
+export function broadcastLobby(host: RoomHost, room: Room): void {
   const info = lobbyInfo(room)
-  io.to(hostRoom(room.code)).emit('lobby', info)
-  for (const e of room.players) io.to(playerRoom(room.code, e.meta.id)).emit('lobby', info)
-  void saveRoom(room)
+  host.hub.toHosts(room.code, 'lobby', info)
+  for (const e of room.players) host.hub.toPlayer(room.code, e.meta.id, 'lobby', info)
+  host.store.save(room)
 }
 
-export function broadcastGame(io: IOServer, room: Room): void {
+export function broadcastGame(host: RoomHost, room: Room): void {
   let s = room.state
   if (!s) return
 
@@ -112,7 +120,7 @@ export function broadcastGame(io: IOServer, room: Room): void {
   if (s.phase === 'AUCTION' && s.auction) {
     const due = auctionGraceActions(room)
     if (due.length > 0) {
-      commit(room, io, '', due, { broadcast: false })
+      commit(room, host, '', due, { broadcast: false })
       if (room.state) s = room.state
     }
   }
@@ -138,7 +146,7 @@ export function broadcastGame(io: IOServer, room: Room): void {
       let committed = false
       room.watchdogBusy = true
       try {
-        if (remedy.length > 0) committed = applyServerAction(room, remedy)
+        if (remedy.length > 0) committed = applyServerAction(room, host, remedy)
       } finally {
         room.watchdogBusy = false
       }
@@ -151,28 +159,28 @@ export function broadcastGame(io: IOServer, room: Room): void {
   }
 
   // The deadline lives on the state so every view carries it.
-  scheduleDeadline(room)
+  scheduleDeadline(room, host)
   // …and a missing phone mid-auction gets its own guaranteed fuse, so the
   // grace pass happens even when nothing else re-broadcasts the room.
-  scheduleAuctionGrace(room)
+  scheduleAuctionGrace(room, host)
 
-  io.to(hostRoom(room.code)).emit('view', hostView(s, room.code, room.hostPlayerId, room.turnTimeoutMs))
+  host.hub.toHosts(room.code, 'view', hostView(s, room.code, room.hostPlayerId, room.turnTimeoutMs))
   for (const e of room.players) {
-    io.to(playerRoom(room.code, e.meta.id)).emit('view', playerView(s, room.code, e.meta.id, room.hostPlayerId, room.turnTimeoutMs))
+    host.hub.toPlayer(room.code, e.meta.id, 'view', playerView(s, room.code, e.meta.id, room.hostPlayerId, room.turnTimeoutMs))
   }
-  void saveRoom(room)
+  host.store.save(room)
 }
 
 // Lobby or game, whichever the room is in.
-export function broadcast(room: Room, io: IOServer): void {
-  if (room.state) broadcastGame(io, room)
-  else broadcastLobby(io, room)
+export function broadcast(room: Room, host: RoomHost): void {
+  if (room.state) broadcastGame(host, room)
+  else broadcastLobby(host, room)
 }
 
 // The seats a live auction is waiting on that have been gone past the
 // grace window: alive, not yet passed, not the high bidder, and
 // disconnected. Extracted verbatim from the old inline broadcastGame check
-// (same seats it passed today) — exported so the remedy checks can pin
+// (same seats it passes today) — exported so the remedy checks can pin
 // predicate parity.
 export function auctionGraceActions(room: Room): Array<[string, Action]> {
   const s = room.state
@@ -197,15 +205,14 @@ export function auctionGraceActions(room: Room): Array<[string, Action]> {
 
 // ── Auction disconnect grace: a guaranteed one-shot fuse ──
 // The piggybacked check above only fires when something else re-broadcasts;
-// this timer makes the pass happen even when the room is otherwise quiet.
+// this fuse makes the pass happen even when the room is otherwise quiet.
 // Every rejoin/re-broadcast re-evaluates it (fresh disconnectedAt, a new
 // bidder, the auction over) — the same clear-and-re-arm pattern the
 // decision clock's timerKey machinery uses. One-shot: when it fires, the
 // commit's own broadcast re-arms whatever fuse (if any) comes next.
-function scheduleAuctionGrace(room: Room): void {
+function scheduleAuctionGrace(room: Room, host: RoomHost): void {
   const clear = (): void => {
-    if (room.graceTimer) clearTimeout(room.graceTimer)
-    room.graceTimer = null
+    host.clock.disarmGrace(room)
     room.graceKey = null
   }
   const s = room.state
@@ -232,19 +239,24 @@ function scheduleAuctionGrace(room: Room): void {
   }
   const key = `aucgrace:${s.auction.space}:${seat}:${dueAt}`
   if (room.graceKey === key) return // already ticking for this seat/moment
-  if (room.graceTimer) clearTimeout(room.graceTimer)
   room.graceKey = key
-  room.graceTimer = setTimeout(() => {
-    safe('auction grace', undefined, () => {
-      room.graceTimer = null
-      room.graceKey = null
-      const st = room.state
-      if (!st || st.phase !== 'AUCTION' || !getIoRef()) return
-      const due = auctionGraceActions(room)
-      if (due.length === 0) return
-      commit(room, getIoRef(), '', due) // the commit's broadcast re-arms the next fuse
-    })
-  }, Math.max(0, dueAt - Date.now()))
+  host.clock.armGrace(room, dueAt)
+}
+
+// The grace fuse's fire body — the adapter's Clock calls this when the fuse
+// burns down. Asymmetric with the deadline on purpose (see fireDeadline):
+// it leaves timerKey untouched, so the auction's decision clock keeps its
+// original arm and the hammer falls at the same moment it would have.
+export function fireAuctionGrace(room: Room, host: RoomHost | null): void {
+  safe('auction grace', undefined, () => {
+    room.graceTimer = null
+    room.graceKey = null
+    const st = room.state
+    if (!st || st.phase !== 'AUCTION' || !host) return
+    const due = auctionGraceActions(room)
+    if (due.length === 0) return
+    commit(room, host, '', due) // the commit's broadcast re-arms the next fuse
+  })
 }
 
 // The rescue the watchdog plays for a stuck state, by phase and pendings:
@@ -299,9 +311,9 @@ export function forfeitSeat(s: GameState, pid: string, headline: string): Result
 // key and playerId matter to the clock; the kind rides along for the views.
 
 // The debt-clock expiry play. An affordable debt is one tap away — pay it.
-// An unaffordable one liquidates minimally (liquidationPlan) and pays on the
-// same single commit; only when even a full liquidation cannot cover the
-// bill does the existing bankruptcy cascade fire. The headline (rooms layer,
+// An unaffordable one liquidates minimally (liquidationPlan) and pays on
+// the same single commit; only when even a full liquidation cannot cover
+// the bill does the existing bankruptcy cascade fire. The headline (rooms layer,
 // same pattern as forfeitSeat) logs on that same commit. Pure on the state —
 // exported for the scenario suite.
 export function debtAutoActions(s: GameState, playerId: string): { autos: Array<[string, Action]>; headline: string | null } {
@@ -334,11 +346,6 @@ export function debtAutoActions(s: GameState, playerId: string): { autos: Array<
 // The sensible default each deadline plays on expiry.
 // The deadline machinery's working type: the key and the owner are all
 // the auto-play table needs (decisionFor's slim answer satisfies it).
-interface ClockedDecision {
-  key: string
-  playerId: string | null // null = everyone (auction)
-}
-
 function autoActionsFor(room: Room, d: ClockedDecision): Array<[string, Action]> {
   const s = room.state
   if (!s || !d.playerId) return []
@@ -410,55 +417,57 @@ export function decisionFor(s: GameState, turnTimeoutMs: number): { key: string;
   return fixed > 0 ? { key, playerId: decision.playerId, ms: fixed } : null
 }
 
-function scheduleDeadline(room: Room): void {
+function scheduleDeadline(room: Room, host: RoomHost): void {
   const s = room.state
   if (!s) return
   const decision = decisionFor(s, room.turnTimeoutMs)
   if (!decision) {
     // Host disabled the decision clock entirely (and no fixed-clock wait is
     // pending), or nothing is blocking play.
-    if (room.timer) clearTimeout(room.timer)
-    room.timer = null
+    host.clock.disarmDeadline(room)
     room.timerKey = null
     s.deadline = null
     s.deadlineFor = null
     return
   }
   if (room.timerKey === decision.key) return // already ticking for this decision
-  if (room.timer) clearTimeout(room.timer)
   room.timerKey = decision.key
-  const duration = decision.ms
-  s.deadline = Date.now() + duration
+  s.deadline = Date.now() + decision.ms
   s.deadlineFor = decision.playerId
-  room.timer = setTimeout(() => {
-    safe(`deadline ${decision.key}`, undefined, () => {
-      room.timer = null
-      const key = room.timerKey
-      room.timerKey = null
-      const st = room.state
-      if (!st || key !== decision.key) return // decision already resolved
-      let committed = false
-      if (decision.playerId != null) {
-        committed = autoCommit(room, decision)
-      } else {      // Auction silence: pass everyone who could still bid — the hammer falls.
-        const au = st.auction
-        if (!au) return
-        for (const q of alivePlayers(st)) {
-          if (!au.passed.includes(q.id) && q.id !== au.bidder) {
-            if (applyServerAction(room, [[q.id, { type: 'passBid' }]])) committed = true
-            if (!room.state || room.state.phase !== 'AUCTION') break
-          }
+  host.clock.armDeadline(room, decision, s.deadline)
+}
+
+// The deadline fuse's fire body — the adapter's Clock calls this when the
+// decision's time is up. It nulls its OWN key first (the only "same
+// decision, fresh clock" mechanism — see the key-null sites in lobby/god),
+// then re-checks the state: the decision may already have resolved.
+export function fireDeadline(room: Room, host: RoomHost | null, decision: ClockedDecision): void {
+  safe(`deadline ${decision.key}`, undefined, () => {
+    room.timer = null
+    const key = room.timerKey
+    room.timerKey = null
+    const st = room.state
+    if (!st || key !== decision.key) return // decision already resolved
+    let committed = false
+    if (decision.playerId != null) {
+      committed = autoCommit(room, host, decision)
+    } else {      // Auction silence: pass everyone who could still bid — the hammer falls.
+      const au = st.auction
+      if (!au) return
+      for (const q of alivePlayers(st)) {
+        if (!au.passed.includes(q.id) && q.id !== au.bidder) {
+          if (applyServerAction(room, host, [[q.id, { type: 'passBid' }]])) committed = true
+          if (!room.state || room.state.phase !== 'AUCTION') break
         }
       }
-      // A rejected auto-action must not silently kill the clock: nothing
-      // was committed, so re-broadcast (which re-arms whatever decision
-      // the state waits on now). The watchdog rides along if it's stuck.
-      if (!committed) {
-        const io = getIoRef()
-        if (io && room.state) broadcastGame(io, room)
-      }
-    })
-  }, duration)
+    }
+    // A rejected auto-action must not silently kill the clock: nothing
+    // was committed, so re-broadcast (which re-arms whatever decision
+    // the state waits on now). The watchdog rides along if it's stuck.
+    if (!committed) {
+      if (host && room.state) broadcastGame(host, room)
+    }
+  })
 }
 
 // The deadline expiry play, committed through the one commit path. The
@@ -467,14 +476,14 @@ function scheduleDeadline(room: Room): void {
 // player sees the debt either still pending or fully settled, and the
 // per-step reducer log lines (every sellHouse/mortgage carries a ledger
 // entry) provide the paper trail right behind the headline.
-function autoCommit(room: Room, decision: ClockedDecision): boolean {
+function autoCommit(room: Room, host: RoomHost | null, decision: ClockedDecision): boolean {
   const s = room.state
   if (!s || decision.playerId == null) return false
   if (decision.key.startsWith('debt:')) {
     const { autos, headline } = debtAutoActions(s, decision.playerId)
     if (autos.length === 0) return false
-    if (headline == null) return applyServerAction(room, autos)
-    const res = commit(room, getIoRef(), decision.playerId, (n) => {
+    if (headline == null) return applyServerAction(room, host, autos)
+    const res = commit(room, host, decision.playerId, (n) => {
       n.log.push({ text: headline, kind: 'bad' })
       if (n.log.length > MAX_LOG) n.log.splice(0, n.log.length - MAX_LOG)
       let any = false
@@ -483,13 +492,13 @@ function autoCommit(room: Room, decision: ClockedDecision): boolean {
     })
     return res.ok
   }
-  return applyServerAction(room, autoActionsFor(room, decision))
+  return applyServerAction(room, host, autoActionsFor(room, decision))
 }
 
 // Timer-side commit path: same clone-apply-commit rules as player actions,
 // but no socket to ack to. Auto-actions are NOT human activity — they must
 // never extend the room's idle TTL, or an abandoned auto-playing game
 // lives forever.
-function applyServerAction(room: Room, autos: Array<[string, Action]>): boolean {
-  return commit(room, getIoRef(), '', autos).ok
+function applyServerAction(room: Room, host: RoomHost | null, autos: Array<[string, Action]>): boolean {
+  return commit(room, host, '', autos).ok
 }
