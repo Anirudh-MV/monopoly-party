@@ -10,6 +10,7 @@
 
 import { spawn } from 'node:child_process'
 import { io } from 'socket.io-client'
+import { CODE_RE } from '../src/shared/codes.ts'
 
 const PORT = 3124
 const URL = `http://localhost:${PORT}`
@@ -331,7 +332,7 @@ try {
   // (two were already minted above), everything past it is refused.
   for (let i = 0; i < 3; i++) {
     const res = await emitAck(tv, 'room:create')
-    assert(res.ok && /^[A-Z]{4}$/.test(res.code || ''), `room:create #${i + 2} on the same connection ok (${res.code})`)
+    assert(res.ok && CODE_RE.test(res.code || ''), `room:create #${i + 2} on the same connection ok (${res.code})`)
     assert(alive(), 'server alive')
   }
   for (let i = 0; i < 2; i++) {
@@ -806,3 +807,4 @@ try {
 }
 
 process.exit(failed === 0 && !server.dead ? 0 : 1)
+

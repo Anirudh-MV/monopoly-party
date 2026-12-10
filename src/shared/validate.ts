@@ -6,6 +6,7 @@
 // is dropped before it can reach the engine or the room state.
 
 import type { Action, GodCommand, TradeSide } from './types.js'
+import { CODE_RE } from './codes.js'
 
 // Cash in this game is dollars; god can mint a lot but not infinity.
 const MAX_CASH = 1_000_000_000
@@ -180,7 +181,7 @@ export function validGodCommand(raw: unknown): GodCommand | null {
 // Shared inbound-message field checks for the room handlers themselves.
 export function validCode(raw: unknown): string | null {
   const c = typeof raw === 'string' ? raw.trim().toUpperCase() : ''
-  return /^[A-Z]{4}$/.test(c) ? c : null
+  return CODE_RE.test(c) ? c : null
 }
 
 export function validToken(raw: unknown): string | null {

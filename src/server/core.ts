@@ -7,15 +7,13 @@
 
 import { randomUUID } from 'node:crypto'
 import type { PlayerMeta } from '../shared/engine.js'
+import { CODE_CHARS, CODE_LEN } from '../shared/codes.js'
 import type { GameState, LobbyInfo, LobbyPlayer } from '../shared/types.js'
 
-const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ' // no I/O — they confuse party guests
-// The code length is a named constant (council ruling): every surface —
-// minting, validation, QR/TV display, client inputs — must source it,
-// never a hard-coded width. Phase-in note: the Director has ruled the
-// public instance moves to 5; that flip is its own commit so the
-// behavior change is visible in the history on its own.
-export const CODE_LEN = 4
+// The code length lives in shared/codes.js (one source of truth across
+// server + clients; the council ruling lives there too). Re-exported
+// here for the server-side import surface.
+export { CODE_LEN } from '../shared/codes.js'
 export const MAX_PLAYERS = 8
 export const MIN_PLAYERS = 2
 export const ROOM_TTL_MS = 3 * 60 * 60 * 1000

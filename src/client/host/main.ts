@@ -9,6 +9,7 @@ import { io } from 'socket.io-client'
 import QRCode from 'qrcode'
 import { BOARD, GROUP_COLORS, groupIndices, isStreet } from '../../shared/board.js'
 import { TOKENS } from '../../shared/tokens.js'
+import { CODE_RE } from '../../shared/codes.js'
 import { avatarThumbnail } from '../tokens3d.js'
 import { debtBlurb, finalWorth, rentFor, roundOf } from '../../shared/rules.js'
 import { cardEffectLine } from '../../shared/card-effect.js'
@@ -157,7 +158,7 @@ function avathumb(p?: { token: string; color: string } | null): string {
 // room.
 function roomCodeFromUrl(): string | null {
   const c = (new URLSearchParams(location.search).get('room') ?? '').trim().toUpperCase()
-  return /^[A-Z]{4}$/.test(c) ? c : null
+  return CODE_RE.test(c) ? c : null
 }
 
 function setRoomInUrl(code: string | null): void {
@@ -245,7 +246,7 @@ socket.on('connect', () => {
     return
   }
   // no room in the URL: resume a mirror if this screen was one
-  if (watcherCode && /^[A-Z]{4}$/.test(watcherCode)) {
+  if (watcherCode && CODE_RE.test(watcherCode)) {
     watchRoom(watcherCode, () => {
       watcherCode = null
       localStorage.removeItem('mp-watch')
@@ -274,7 +275,7 @@ socket.on('room:moved', (p: { code?: string; hostToken?: string; urls?: string[]
 socket.on('room:closed', (p: { code?: string }) => {
   if (!isWatcher) return
   const code = p.code ?? ''
-  if (!/^[A-Z]{4}$/.test(code)) return
+  if (!CODE_RE.test(code)) return
   watchRoom(code, () => {
     watcherCode = null
     localStorage.removeItem('mp-watch')
@@ -372,7 +373,7 @@ $app.addEventListener('click', (ev) => {
   } else if (el.dataset.act === 'watch') {
     const input = document.getElementById('watchcode') as HTMLInputElement | null
     const code = (input?.value ?? '').trim().toUpperCase()
-    if (!code || !/^[A-Z]{4}$/.test(code)) return
+    if (!code || !CODE_RE.test(code)) return
     watchRoom(code, () => {
       if (input) {
         input.value = ''
@@ -435,7 +436,7 @@ function render(): void {
       <div class="mirrorbox">
         <p class="hint">The game is already running on another screen? Mirror it here:</p>
         <div class="mirrorform">
-          <input id="watchcode" maxlength="4" placeholder="ROOM CODE" autocomplete="off" spellcheck="false" />
+          <input id="watchcode" maxlength="5" placeholder="ROOM CODE" autocomplete="off" spellcheck="false" />
           <button class="chip" data-act="watch">Mirror</button>
         </div>
       </div>
@@ -1181,3 +1182,4 @@ $app.addEventListener('click', (ev) => {
 })
 
 render()
+

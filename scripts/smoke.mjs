@@ -5,6 +5,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { io } from 'socket.io-client'
+import { CODE_RE } from '../src/shared/codes.ts'
 
 const PORT = 3123
 const URL = `http://localhost:${PORT}`
@@ -114,7 +115,7 @@ try {
   // ── room + lobby ──
   const host = connect()
   const created = await emitAck(host, 'room:create')
-  assert(created.ok && /^[A-Z]{4}$/.test(created.code || ''), `room created: ${created.code}`)
+  assert(created.ok && CODE_RE.test(created.code || ''), `room created: ${created.code}`)
   const code = created.code
   assert(Array.isArray(created.urls), `join URLs advertised (${(created.urls || []).length} LAN interface(s))`)
   assert(created.urls.every((u) => u.endsWith('code=' + created.code)), 'join URLs carry the room code (QR prefills it)')
@@ -581,7 +582,7 @@ try {
     assert(nonHost && !nonHost.ok, 'a plain phone cannot reset the room')
 
     const rres = await emitAck(rtv, 'room:reset')
-    assert(rres && rres.ok && /^[A-Z]{4}$/.test(rres.code || ''), 'reset minted a new room')
+    assert(rres && rres.ok && CODE_RE.test(rres.code || ''), 'reset minted a new room')
     assert(rres.code !== rc.code, 'the new room code differs')
     assert(typeof rres.hostToken === 'string' && rres.hostToken.length > 0 && Array.isArray(rres.urls), 'reset ack carries a fresh host token + urls')
     await sleep(350)
@@ -1002,3 +1003,4 @@ try {
 
 console.log(failed === 0 ? '\nSMOKE PASSED \u2705' : `\nSMOKE FAILED (${failed} assertion(s)) \u274c`)
 process.exit(failed === 0 ? 0 : 1)
+

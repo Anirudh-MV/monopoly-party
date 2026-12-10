@@ -11,6 +11,7 @@
 import { BOARD } from '../../shared/board.js'
 import { TOKENS, stripEmoji } from '../../shared/tokens.js'
 import { COLORS } from '../../shared/colors.js'
+import { CODE_RE } from '../../shared/codes.js'
 import { unmortgageCost } from '../../shared/rules.js'
 import type { Action, PlayerView, TradeSide } from '../../shared/types.js'
 import {
@@ -123,7 +124,7 @@ export function onActionClick(ev: MouseEvent): void {
     case 'joinNext': {
       const code = (document.getElementById('code') as HTMLInputElement).value.trim().toUpperCase()
       const name = stripEmoji((document.getElementById('name') as HTMLInputElement).value)
-      if (!/^[A-Z]{4}$/.test(code)) return toast('Enter the 4-letter room code')
+      if (!CODE_RE.test(code)) return toast('Enter the room code from the TV')
       if (!name) return toast('Enter your name first')
       setJoinCode(code)
       setJoinName(name)
@@ -459,3 +460,4 @@ export function onComposerInput(ev: Event): void {
   if (el.dataset.k === 'giveCash') C.giveCash = Math.min(n, meOf(v).cash)
   if (el.dataset.k === 'recvCash') C.recvCash = Math.min(n, partnerPlayer(v, C.partner)?.cash ?? 0)
 }
+

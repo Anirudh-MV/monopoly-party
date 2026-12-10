@@ -21,6 +21,7 @@ import type {
   TradeSide,
 } from '../shared/types.js'
 import { DEFAULT_TURN_TIMEOUT_MS, MAX_PLAYERS, MIN_PLAYERS, type Room } from './core.js'
+import { CODE_RE } from '../shared/codes.js'
 import type { RoomHost } from './ports.js'
 
 const MAX_LOG = MAX_GAME_LOG // must equal the engine's cap: a god export of any live game has to survive god import
@@ -334,7 +335,7 @@ export function validateSnapshot(raw: unknown, opts: { minSeats?: number } = {})
 
   return {
     v: 1,
-    code: snapStr(d.code, 4) ?? '',
+    code: typeof d.code === 'string' && CODE_RE.test(d.code) ? d.code : '',
     hostToken: snapStr(d.hostToken, 64) ?? '',
     hostPlayerId,
     turnTimeoutMs,

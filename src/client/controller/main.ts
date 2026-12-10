@@ -17,6 +17,7 @@
 //   actions.ts  — the delegated data-act command switch
 
 import type { LobbyInfo, PlayerView } from '../../shared/types.js'
+import { CODE_RE } from '../../shared/codes.js'
 import { socket } from './net.js'
 import {
   freezeEffectLine,
@@ -146,7 +147,7 @@ socket.on('room:closed', (p: { code?: string }) => {
   setLobbySel(null)
   resetScreenStates()
   setJoinStage('name')
-  if (/^[A-Z]{4}$/.test(code)) setJoinCode(code)
+  if (CODE_RE.test(code)) setJoinCode(code)
   if (name) setJoinName(name)
   render()
   toast('This room was closed — join the new room')
@@ -201,3 +202,4 @@ socket.on('view', (v: PlayerView) => {
 
 // First paint: never leave the phone blank while the socket warms up.
 render()
+
