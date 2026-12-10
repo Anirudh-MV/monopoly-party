@@ -1,0 +1,10 @@
+{
+  "name": "monopoly-cpu-probe",
+  "main": "probe.js",
+  "compatibility_date": "2026-11-01",
+  "durable_objects": {
+    "bindings": [{ "name": "PROBE", "class_name": "ProbeDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProbeDO"] }],
+  "observability": { "enabled": true }
+}
