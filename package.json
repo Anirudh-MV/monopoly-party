@@ -19,6 +19,7 @@
     "scenarios": "tsx src/server/scenarios.ts",
     "remedy": "tsx src/server/remedy-check.ts",
     "clockcheck": "tsx src/server/clock-check.ts",
+    "linkcheck": "tsx src/server/link-check.ts",
     "smoke": "npm run build && node scripts/smoke.mjs",
     "malformed": "npm run build && node scripts/malformed.mjs",
     "typecheck": "tsc --noEmit"
@@ -26,15 +27,15 @@
   "dependencies": {
     "express": "^4.19.2",
     "qrcode": "^1.5.4",
-    "socket.io": "^4.7.5",
-    "socket.io-client": "^4.7.5",
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^20.14.0",
     "@types/qrcode": "^1.5.5",
     "@types/three": "^0.187.0",
+    "@types/ws": "^8.18.2",
     "concurrently": "^9.0.0",
     "esbuild": "^0.28.2",
     "tsx": "^4.19.0",

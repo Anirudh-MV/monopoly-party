@@ -1,17 +1,30 @@
-// ── The Node adapter: socket wiring + the host's ports ──
+// ── The Node adapter: ws-envelope wiring + the host's ports ──
 // attach() is the composition point: it builds the RoomHost — the
-// socket.io-backed Hub, the Map-backed Registry and Tokens, the fs Store
-// (node-store.ts) and the two-setTimeout Clock — then boots the snapshot
-// restore and registers the one connection handler: per-socket rate
-// limiting, the safe() registrar, the event surface (lobby lifecycle
-// lives in lobby.ts, the god console in god.ts, the game-action ingress
-// below), the disconnect bookkeeping and the idle-room cleanup.
+// channel-backed Hub, the Map-backed Registry and Tokens, the fs Store
+// (node-store.ts) and the two-setTimeout Clock — boots the snapshot
+// restore, then upgrades /ws connections and speaks the JSON envelope
+// (src/client/link.ts is the mirror): per-socket rate limiting, the
+// safe() registrar, the event surface (lobby lifecycle lives in
+// lobby.ts, the god console in god.ts, the game-action ingress below),
+// the disconnect bookkeeping and the idle-room cleanup.
+//
+// Transport notes (the socket.io departure):
+//   - The server protocol-pings every 30s and terminates unanswered
+//     sockets, which is what fires the 'close' event the disconnect
+//     bookkeeping (and the crown handover) rides on.
+//   - The client's text "ping" is answered "pong" BEFORE the rate
+//     bucket and the lastActive touch — a keepalive is not activity.
+//   - Inbound frames are capped and shape-checked like every other
+//     untrusted input; a bad frame closes the socket (1003), matching
+//     the malformed-suite's posture of never letting garbage in.
 //
 // A Durable Object adapter implements the same four ports (hibernatable
 // WebSockets, the room itself as the registry, SQLite rows, one
 // multiplexed alarm) and reuses every handler body unchanged.
 
-import type { Server as IOServer, Socket } from 'socket.io'
+import type { IncomingMessage, Server as HttpServer } from 'node:http'
+import type { Duplex } from 'node:stream'
+import { WebSocketServer, type WebSocket } from 'ws'
 import { validAction } from '../shared/validate.js'
 import {
   EMPTY_ROOM_TTL_MS,
@@ -27,8 +40,8 @@ import {
   type SocketData,
   safe,
 } from './core.js'
-import type { Clock, ClockedDecision, Conn, Hub, Registry, RoomHost, Tokens } from './ports.js'
-import { broadcast, fireAuctionGrace, fireDeadline, commit } from './clock.js'
+import type { Clock, ClockedDecision, Conn, Hub, Registry, RoomHost, Store, Tokens } from './ports.js'
+import { broadcast, commit, fireAuctionGrace, fireDeadline } from './clock.js'
 import { flushSnapshots, loadSnapshots, makeNodeStore, setSnapDir } from './node-store.js'
 import {
   applySettings,
@@ -48,26 +61,56 @@ import {
 } from './lobby.js'
 import { handleGodCommand } from './god.js'
 
-// socket.io's Socket wrapped in the transport-neutral Conn shape. The
-// data object is the socket's own (mutations to its fields propagate);
-// join/leave discard socket.io's chainable return.
-function toConn(s: Socket): Conn {
-  return {
-    id: s.id,
-    data: s.data as SocketData,
-    emit: (ev, data) => {
-      s.emit(ev, data)
-    },
-    join: (room) => {
-      void s.join(room)
-    },
-    leave: (room) => {
-      void s.leave(room)
-    },
-  }
+// The party-key gate for the WS upgrade (the io.use gate's successor).
+// index.ts owns the key logic; the adapter only applies it.
+export interface WsGate {
+  // True if the upgrade request may proceed (query key / cookie /
+  // bearer credentials already checked by the caller).
+  check(req: IncomingMessage): boolean
+  // The real client address for AUTHFAIL logging.
+  ip(req: IncomingMessage): string
 }
 
-// Idle-room cleanup so a night of partying doesn't leak memory. Empty
+// ── The envelope (src/client/link.ts is the client half) ──
+// The frame cap sits ABOVE the server's own rejection horizon, never
+// below it: a hostile-but-plausible payload (the malformed suite's 5000
+// seats, a 10k-row ledger) must reach validateSnapshot and earn its
+// {ok:false} ack like it always did — the cap exists only to stop
+// absurd frames from ever hitting the parser, and closes with 1009
+// (message too big). Malformed JSON closes with 1003 (protocol error).
+const MAX_FRAME = 1024 * 1024
+const MAX_EVENT = 64
+
+interface ReqFrame {
+  id: number
+  ev: string
+  data: unknown
+}
+
+function parseFrame(raw: string): ReqFrame | null {
+  if (raw.length > MAX_FRAME) return null
+  let m: unknown
+  try {
+    m = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return null
+  const f = m as { t?: unknown; id?: unknown; ev?: unknown }
+  if (f.t !== 'req' || typeof f.id !== 'number' || !Number.isInteger(f.id) || f.id < 0) return null
+  if (typeof f.ev !== 'string' || f.ev.length === 0 || f.ev.length > MAX_EVENT) return null
+  return { id: f.id, ev: f.ev, data: (m as { data?: unknown }).data }
+}
+
+function evFrame(ev: string, data: unknown): string {
+  return JSON.stringify({ t: 'ev', ev, data })
+}
+
+function ackFrame(id: number, res: unknown): string {
+  return JSON.stringify({ t: 'ack', id, res })
+}
+
+// ── Idle-room cleanup so a night of partying doesn't leak memory. Empty
 // rooms die fast (10 min) as long as no TV is watching them; real rooms
 // keep the 3-hour TTL measured from the last HUMAN action. A TV that is
 // still attached keeps its room alive forever (its heartbeat events
@@ -96,7 +139,12 @@ export function sweepIdleRooms(host: RoomHost): void {
   }
 }
 
-export function attach(io: IOServer, getJoinUrls: (code: string) => string[], snapshotDir = 'snapshots'): void {
+export function attach(
+  server: HttpServer,
+  getJoinUrls: (code: string) => string[],
+  snapshotDir = 'snapshots',
+  gate?: WsGate,
+): void {
   // ── The host's ports (ports.ts defines the seams) ──
   const roomMap = new Map<string, Room>()
   const registry: Registry = {
@@ -128,27 +176,11 @@ export function attach(io: IOServer, getJoinUrls: (code: string) => string[], sn
     },
   }
 
-  const hub: Hub = {
-    toHosts: (code, ev, data) => {
-      io.to(hostRoom(code)).emit(ev, data)
-    },
-    toPlayer: (code, pid, ev, data) => {
-      io.to(playerRoom(code, pid)).emit(ev, data)
-    },
-    getConn: (sid) => {
-      const s = io.sockets.sockets.get(sid)
-      return s ? toConn(s) : undefined
-    },
-    hostChannel: (code) => {
-      const ids = io.sockets.adapter.rooms.get(hostRoom(code)) ?? new Set<string>()
-      const out: Conn[] = []
-      for (const sid of ids) {
-        const s = io.sockets.sockets.get(sid)
-        if (s) out.push(toConn(s))
-      }
-      return out
-    },
-  }
+  // The Hub's channel book: socket.io rooms became an explicit
+  // Map<channel, Set<sid>> plus the per-connection channel set for O(1)
+  // disconnect cleanup.
+  const channels = new Map<string, Set<string>>()
+  const conns = new Map<string, { conn: Conn; socket: WebSocket; channels: Set<string> }>()
 
   const store = makeNodeStore(registry)
   setSnapDir(snapshotDir)
@@ -177,21 +209,103 @@ export function attach(io: IOServer, getJoinUrls: (code: string) => string[], sn
     },
   }
 
-  host = { hub, registry, tokens, store, clock }
+  host = { hub: hub(), registry, tokens, store, clock }
   loadSnapshots(host)
 
-  io.on('connection', (socket: Socket) => {
-    const conn = toConn(socket)
-    const data = socket.data as SocketData
-    socket.onAny(() => {
-      const room = data.code ? registry.get(data.code) : undefined
-      if (room) room.lastActive = Date.now()
+  function hub(): Hub {
+    return {
+      toHosts: (code, ev, data) => {
+        const frame = evFrame(ev, data)
+        for (const sid of channels.get(hostRoom(code)) ?? []) conns.get(sid)?.socket.send(frame)
+      },
+      toPlayer: (code, pid, ev, data) => {
+        const frame = evFrame(ev, data)
+        for (const sid of channels.get(playerRoom(code, pid)) ?? []) conns.get(sid)?.socket.send(frame)
+      },
+      getConn: (sid) => conns.get(sid)?.conn,
+      hostChannel: (code) => {
+        const out: Conn[] = []
+        for (const sid of channels.get(hostRoom(code)) ?? []) {
+          const c = conns.get(sid)
+          if (c) out.push(c.conn)
+        }
+        return out
+      },
+    }
+  }
+
+  // ── The WebSocket server: upgrades /ws, gated like every route ──
+  const wss = new WebSocketServer({ noServer: true })
+  server.on('upgrade', (req, socket: Duplex, head) => {
+    const path = (req.url ?? '').split('?')[0]
+    if (path !== '/ws') {
+      socket.write('HTTP/1.1 404 Not Found\r\n\r\n')
+      socket.destroy()
+      return
+    }
+    if (gate && !gate.check(req)) {
+      console.log(`AUTHFAIL ip=${gate.ip(req)} path=/ws`)
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+      socket.destroy()
+      return
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req))
+  })
+
+  // Server heartbeat: protocol-level pings every 30s; a socket that
+  // missed two rounds is terminated, which fires the close event the
+  // disconnect bookkeeping (and the crown handover) rides on. Browsers
+  // answer protocol pings automatically — no client code involved.
+  wss.on('connection', (ws: WebSocket) => {
+    ;(ws as { isAlive?: boolean }).isAlive = true
+    ws.on('pong', () => {
+      ;(ws as { isAlive?: boolean }).isAlive = true
     })
+  })
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      const tagged = ws as { isAlive?: boolean }
+      if (!tagged.isAlive) {
+        ws.terminate()
+        continue
+      }
+      tagged.isAlive = false
+      ws.ping()
+    }
+  }, 30_000)
+  heartbeat.unref?.()
+
+  wss.on('connection', (socket: WebSocket) => {
+    const sid = crypto.randomUUID()
+    const data = {} as SocketData
+    // The Conn the runtime sees: membership is the channels map, sends
+    // are envelope frames.
+    const conn: Conn = {
+      id: sid,
+      data,
+      emit: (ev, payload) => {
+        socket.send(evFrame(ev, payload))
+      },
+      join: (room) => {
+        let set = channels.get(room)
+        if (!set) {
+          set = new Set()
+          channels.set(room, set)
+        }
+        set.add(sid)
+        connChannels.add(room)
+      },
+      leave: (room) => {
+        channels.get(room)?.delete(sid)
+        connChannels.delete(room)
+      },
+    }
+    const connChannels = new Set<string>()
+    conns.set(sid, { conn, socket, channels: connChannels })
 
     // Register a handler that can never take the process down: safe() turns
-    // any throw into a logged error plus a {ok:false} ack. The ack is
-    // whichever argument arrived as a function — most events are
-    // (payload, ack), a few are (ack) only.
+    // any throw into a logged error plus a {ok:false} ack. The ack is the
+    // frame id the request carried — every event is (payload, ack).
     //
     // Every inbound event first passes this socket's token bucket
     // (capacity 30, refill 10/s). Over-limit events are dropped with an
@@ -206,9 +320,9 @@ export function attach(io: IOServer, getJoinUrls: (code: string) => string[], sn
       if (bucket.tokens < 1) {
         if (bucket.emptySince == null) bucket.emptySince = now
         if (now - bucket.emptySince >= RATE_EXHAUSTION_MS) {
-          console.error(`[rate] room ${data.code ?? '-'} socket ${socket.id}: sustained exhaustion — disconnecting (${bucket.dropped} dropped)`)
+          console.error(`[rate] room ${data.code ?? '-'} socket ${sid}: sustained exhaustion — disconnecting (${bucket.dropped} dropped)`)
           ack?.({ ok: false, error: 'Slow down — you are sending too fast' })
-          socket.disconnect(true)
+          socket.terminate()
           return false
         }
         // Never silent to the CLIENT (error ack always goes out), but the
@@ -216,7 +330,7 @@ export function attach(io: IOServer, getJoinUrls: (code: string) => string[], sn
         // must not turn the log into its second victim.
         bucket.dropped++
         if (bucket.dropped <= 5 || bucket.dropped % 100 === 0) {
-          console.error(`[rate] room ${data.code ?? '-'} socket ${socket.id}: event dropped (rate limit) (${bucket.dropped})`)
+          console.error(`[rate] room ${data.code ?? '-'} socket ${sid}: event dropped (rate limit) (${bucket.dropped})`)
         }
         ack?.({ ok: false, error: 'Slow down — you are sending too fast' })
         return false
@@ -232,12 +346,36 @@ export function attach(io: IOServer, getJoinUrls: (code: string) => string[], sn
       return true
     }
     const on = (ev: string, handler: (raw: unknown, ack?: (res: unknown) => void) => void): void => {
-      socket.on(ev, (...args: unknown[]) => {
-        const ack = args.find((a): a is (res: unknown) => void => typeof a === 'function')
-        if (!rateTake(ack)) return
-        safe(ev, ack, () => handler(args[0], ack))
-      })
+      handlers.set(ev, handler)
     }
+    const handlers = new Map<string, (raw: unknown, ack?: (res: unknown) => void) => void>()
+
+    // The lastActive touch: any inbound event from a socket bound to a
+    // room marks that room alive (the onAny equivalent — a keepalive
+    // ping is not an event and never touches it).
+    socket.on('message', (raw) => {
+      const text = typeof raw === 'string' ? raw : raw.toString()
+      if (text === 'ping') {
+        socket.send('pong')
+        return
+      }
+      const frame = parseFrame(text)
+      if (!frame) {
+        socket.close(text.length > MAX_FRAME ? 1009 : 1003, text.length > MAX_FRAME ? 'too big' : 'bad frame')
+        return
+      }
+      const ack = (res: unknown): void => {
+        socket.send(ackFrame(frame.id, res))
+      }
+      const room = data.code ? registry.get(data.code) : undefined
+      if (room) room.lastActive = Date.now()
+      if (!rateTake(ack)) return
+      const handler = handlers.get(frame.ev)
+      // An unknown event is dropped silently, exactly as socket.io did —
+      // the suites pin that posture and no ack exists to answer it.
+      if (!handler) return
+      safe(frame.ev, ack, () => handler(frame.data, ack))
+    })
 
     // ── TV ──
     on('room:create', (_raw: unknown, ack?: (res: unknown) => void) => createRoom(host, conn, data, ack, getJoinUrls))
@@ -267,7 +405,7 @@ export function attach(io: IOServer, getJoinUrls: (code: string) => string[], sn
       if (!action) return ack?.({ ok: false, error: 'Malformed action' })
       const room = data.code ? registry.get(data.code) : undefined
       if (!room?.state) return ack?.({ ok: false, error: 'No game running' })
-      if (!isCurrentConnection(room, data, socket.id) || !data.playerId) {
+      if (!isCurrentConnection(room, data, sid) || !data.playerId) {
         return ack?.({ ok: false, error: 'Players only' })
       }
 
@@ -289,17 +427,22 @@ export function attach(io: IOServer, getJoinUrls: (code: string) => string[], sn
     // ── God console (TV hosts only) ──
     on('god:command', (raw: unknown, ack?: (res: unknown) => void) => handleGodCommand(host, conn, data, raw, ack))
 
-    socket.on('disconnect', () => {
+    socket.on('close', () => {
       safe('disconnect', undefined, () => {
+        // membership dies with the socket
+        for (const ch of connChannels) channels.get(ch)?.delete(sid)
+        connChannels.clear()
+        conns.delete(sid)
         const room = data.code ? registry.get(data.code) : undefined
         if (!room) return
-        if (data.role === 'host') room.hostSockets.delete(socket.id)
+        if (data.role === 'host') room.hostSockets.delete(sid)
         if (data.role === 'player') {
           const e = room.players.find((x) => x.meta.id === data.playerId)
           // Only the player's CURRENT connection counts: a stale socket
-          // dying long after the phone already reconnected (socket.io
-          // notices ~45s later) must not touch the seat or steal the crown.
-          const wasCurrent = e != null && e.socketId === socket.id
+          // dying long after the phone already reconnected (the heartbeat
+          // terminates it ≤60s later) must not touch the seat or steal
+          // the crown.
+          const wasCurrent = e != null && e.socketId === sid
           if (wasCurrent) {
             e.socketId = null
             e.disconnectedAt = Date.now()

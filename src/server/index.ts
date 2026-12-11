@@ -8,13 +8,12 @@
 
 import express, { type ErrorRequestHandler } from 'express'
 import { timingSafeEqual } from 'node:crypto'
-import { createServer, type IncomingHttpHeaders } from 'node:http'
+import { createServer, type IncomingHttpHeaders, type IncomingMessage } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { networkInterfaces } from 'node:os'
 import path from 'node:path'
-import { Server } from 'socket.io'
-import { attach, flushSnapshots } from './rooms.js'
+import { attach, flushSnapshots, type WsGate } from './rooms.js'
 
 const PORT = Number(process.env.PORT ?? 3000)
 
@@ -155,32 +154,28 @@ app.use(((err, _req, res, next) => {
 }) as ErrorRequestHandler)
 
 const http = createServer(app)
-const io = new Server(http)
 
-// Socket gate: browsers carry the cookie minted by the page load on the
-// handshake; raw clients may use auth.key, ?key=, or a bearer/basic header.
-// The gate itself must never throw — a malformed cookie from any other app
-// on the domain used to kill the process here.
-io.use((socket, next) => {
-  try {
-    if (!PARTY_KEY) return next()
-    const h = socket.handshake
-    const q = h.query as Record<string, unknown>
-    if (
-      keyMatches(q?.key) ||
-      keyMatches(h.auth?.key) ||
-      keyMatches(parseCookies(h.headers.cookie)[KEY_COOKIE]) ||
-      keyMatches(headerCredential(h.headers.authorization))
-    ) {
-      return next()
+// WS gate: browsers carry the cookie minted by the page load on the
+// upgrade; raw clients (the suites) may use ?key=. The adapter refuses
+// the upgrade itself — nothing behind it is ever reachable ungated, and
+// a malformed cookie from any other app on the domain still cannot
+// crash the process (fail closed inside the try).
+const wsGate: WsGate | undefined = PARTY_KEY
+  ? {
+      check: (req: IncomingMessage): boolean => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost')
+          if (keyMatches(url.searchParams.get('key'))) return true
+          if (keyMatches(parseCookies(req.headers.cookie)[KEY_COOKIE])) return true
+          if (keyMatches(headerCredential(req.headers.authorization))) return true
+          return false
+        } catch {
+          return false
+        }
+      },
+      ip: (req: IncomingMessage): string => clientIp(req.headers, req.socket.remoteAddress),
     }
-    console.log(`AUTHFAIL ip=${clientIp(h.headers, h.address)} path=socket.io`)
-    next(new Error('unauthorized'))
-  } catch (e) {
-    console.error('[gate] socket auth check threw:', e)
-    next(new Error('unauthorized'))
-  }
-})
+  : undefined
 
 function joinUrls(code?: string): string[] {
   // Advertised links carry the key: the QR code on the TV becomes a one-tap
@@ -202,7 +197,7 @@ function joinUrls(code?: string): string[] {
   return urls
 }
 
-attach(io, joinUrls, path.resolve(process.env.SNAP_DIR ?? 'snapshots'))
+attach(http, joinUrls, path.resolve(process.env.SNAP_DIR ?? 'snapshots'), wsGate)
 
 // A restart must not lose acknowledged moves: snapshot writes are batched
 // over ~250ms, so flush whatever is pending before the process goes down.

@@ -1,10 +1,10 @@
-// End-to-end smoke test: boots the real server, drives a real game through
+// End-to-end smoke test: boots the real server, drives a real game over the
 // socket.io clients (one TV + three phones), then breaks a connection and
 // proves reconnect works. Run: npm run smoke
 
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
-import { io } from 'socket.io-client'
+import { client } from './ws-client.mjs'
 import { CODE_RE } from '../src/shared/codes.ts'
 
 const PORT = 3123
@@ -29,7 +29,7 @@ async function waitFor(pred, timeoutMs = 8000, label = 'condition') {
 }
 
 function connect() {
-  return io(URL, { reconnection: false })
+  return client(`ws://localhost:${PORT}/ws`)
 }
 function emitAck(sock, event, ...args) {
   return new Promise((resolve) => sock.emit(event, ...args, resolve))
@@ -1003,4 +1003,5 @@ try {
 
 console.log(failed === 0 ? '\nSMOKE PASSED \u2705' : `\nSMOKE FAILED (${failed} assertion(s)) \u274c`)
 process.exit(failed === 0 ? 0 : 1)
+
 

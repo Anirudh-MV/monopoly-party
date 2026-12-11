@@ -5,7 +5,6 @@
 // reveal when the drawer acts. Light theme by default, dark via the toggle.
 // Read-only by design — the game's authoritative state lives on the server.
 
-import { io } from 'socket.io-client'
 import QRCode from 'qrcode'
 import { BOARD, GROUP_COLORS, groupIndices, isStreet } from '../../shared/board.js'
 import { TOKENS } from '../../shared/tokens.js'
@@ -17,6 +16,7 @@ import { cardFace, deedChip, deedFull } from '../deed-card.js'
 import type { ColorGroup, HostView, LobbyInfo, PlayerState } from '../../shared/types.js'
 import { Board3D } from './board3d.js'
 import { announce, bruh, doublesStreak, heeHee, setVoiceEnabled, unlockAudio, voiceEnabled } from './voice.js'
+import { Link, type LinkSocket } from '../link.js'
 import { startUpdater } from '../version-check.js'
 
 interface HostAck {
@@ -93,7 +93,10 @@ function sendGod(payload: Record<string, unknown>, onResult?: (res: Record<strin
   })
 }
 
-const socket = io()
+const socket = new Link(() => `${location.origin.replace(/^http/, 'ws')}/ws`, {
+  // one controlled cast at the transport boundary (see net.ts)
+  makeSocket: (u) => new WebSocket(u) as unknown as LinkSocket,
+})
 // update detection: the TV runs for hours — prompt when the server moves
 // on to a newer build (reload is safe: the host token reclaims the seat)
 startUpdater({

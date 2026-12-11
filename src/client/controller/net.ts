@@ -4,7 +4,7 @@
 // reactions that span the render/sheet/overlay layers (lobby, view,
 // room:closed, kicked) are registered by main.ts, the composition root.
 
-import { io } from 'socket.io-client'
+import { Link, type LinkSocket } from '../link.js'
 import { startUpdater } from '../version-check.js'
 import type { Action } from '../../shared/types.js'
 import { getMyPlayerId, getMyToken, setMyPlayerId, setMyToken, setRejoinPending } from './state.js'
@@ -28,7 +28,14 @@ export interface RejoinAck {
 // Fires on the FIRST connect and on every automatic reconnect (Wi-Fi blip,
 // screen lock, server restart). The stored token reattaches the seat —
 // wallet, deeds and jail cards intact. This is the seamless-rejoin path.
-export const socket = io()
+// Link retries forever with capped jittered backoff, so a pocketed phone
+// always comes back; the visibilitychange hook forces an immediate retry
+// on unlock (iOS suspends timers).
+// (The DOM WebSocket's on* handler types are structurally incompatible
+// with any clean socket interface — one controlled cast at the boundary.)
+export const socket = new Link(() => `${location.origin.replace(/^http/, 'ws')}/ws`, {
+  makeSocket: (u) => new WebSocket(u) as unknown as LinkSocket,
+})
 // update detection: pockets hold stale tabs for hours — prompt when the
 // server moves on (reload is safe: the rejoin token restores the seat)
 startUpdater({

@@ -9,7 +9,8 @@
 // Server must stay up: this is the one property under test.
 
 import { spawn } from 'node:child_process'
-import { io } from 'socket.io-client'
+import { WebSocket } from 'ws'
+import { client } from './ws-client.mjs'
 import { CODE_RE } from '../src/shared/codes.ts'
 
 const PORT = 3124
@@ -30,7 +31,7 @@ function assert(cond, msg) {
 }
 
 function connect() {
-  return io(URL, { reconnection: false, auth: { key: PARTY_KEY } })
+  return client(`ws://localhost:${PORT}/ws?key=${PARTY_KEY}`)
 }
 
 // ── Per-socket pacing ──
@@ -112,19 +113,22 @@ try {
 
   // ── the auth gate must fail closed on hostile headers ──
   // A malformed cookie from ANY other app on the domain used to crash the
-  // process (URIError inside io.use). It must simply be rejected.
+  // process (URIError inside the old io.use). It must simply be rejected.
   {
-    const hostile = io(URL, {
-      transports: ['polling'],
-      extraHeaders: { Cookie: 'x=%zz' },
-      reconnection: false,
+    const hostile = new WebSocket(`ws://localhost:${PORT}/ws`, {
+      headers: { Cookie: 'x=%zz' },
     })
     const outcome = await new Promise((resolve) => {
-      hostile.on('connect', () => resolve('connected'))
-      hostile.on('connect_error', () => resolve('rejected'))
+      hostile.on('open', () => resolve('connected'))
+      hostile.on('error', () => resolve('rejected'))
+      hostile.on('close', () => resolve('rejected'))
       setTimeout(() => resolve('timeout'), 5000)
     })
-    hostile.close()
+    try {
+      hostile.terminate()
+    } catch {
+      /* already gone */
+    }
     assert(outcome === 'rejected', `poisoned-cookie socket rejected (${outcome})`)
     assert(alive(), 'server alive after the poisoned cookie')
 
@@ -423,7 +427,7 @@ try {
       assert(res.ok, `room:settings accepts roundsCap ${cap}`)
       assert(alive(), `server alive after accepting roundsCap ${cap}`)
     }
-    tvr.close()
+    tvr.disconnect()
   }
 
   // ── prototype pollution attempt through a snapshot import ──
@@ -683,7 +687,7 @@ try {
     assert(w2state && w2state.roundsCap === 0, 'an out-of-range state cap defaults to uncapped')
     assert(w2snap.snapshot && w2snap.snapshot.roundsCap === 0, 'an absent room cap defaults to uncapped')
     assert(alive(), 'server alive after the defaulted winners/cap import')
-    tvg.close()
+    tvg.disconnect()
   }
 
   // ── god kick: TV-only, guarded, idempotent-refusing ──
@@ -717,7 +721,7 @@ try {
     const kres2 = await emitAck(tvk, 'god:command', { cmd: 'kick', playerId: players[1].id })
     assert(kres2 && !kres2.ok, 'kicking a bankrupt player is refused')
     assert(alive(), 'server alive after the refusal')
-    tvk.close()
+    tvk.disconnect()
   }
 
   // ── lobby reset: guarded against hostile use ──
@@ -726,7 +730,7 @@ try {
     const bare = connect()
     const bres = await emitAck(bare, 'room:reset')
     assert(bres && !bres.ok, 'reset from a socket with no room is refused')
-    bare.close()
+    bare.disconnect()
     assert(alive(), 'server alive after the bare reset')
 
     // a plain phone cannot reset (the original game room's phones)
@@ -741,7 +745,7 @@ try {
     for (let i = 0; i < 5; i++) await emitAck(tvc, 'room:create')
     const capped = await emitAck(tvc, 'room:reset')
     assert(capped && !capped.ok && /too many rooms/i.test(capped.error || ''), 'the mint cap counts resets')
-    tvc.close()
+    tvc.disconnect()
     assert(alive(), 'server alive after the reset cap probe')
   }
 
@@ -798,6 +802,52 @@ try {
   const cashes = ((phoneView && phoneView.view.players) || []).map((p) => p.cash)
   assert(cashes.length > 0 && cashes.every((c) => Number.isInteger(c)), `cash never corrupted (${cashes.join(', ')})`)
 
+  // ── envelope-level hostility (the ws transport's own attack surface) ──
+  // Bad frames close with the documented codes; the keepalive is free
+  // (never rate-limited, never activity); an oversized frame closes with
+  // 1009 while the validation horizon (SNAPSHOT_MAX_BYTES) still rejects
+  // plausible-but-hostile payloads with a normal ack — pinned above.
+  {
+    const raw = (payload) =>
+      new Promise((resolve) => {
+        const w = new WebSocket(`ws://localhost:${PORT}/ws?key=${PARTY_KEY}`)
+        w.on('open', () => w.send(payload))
+        w.on('close', (code) => resolve(code))
+        w.on('error', () => resolve(0))
+        setTimeout(() => resolve('timeout'), 5000)
+      })
+    const notJson = await raw('{not json,,')
+    assert(notJson === 1003, `garbage frame closed 1003 (${notJson})`)
+    const badShape = await raw(JSON.stringify({ t: 'req', id: 'x', ev: 'room:create', data: {} }))
+    assert(badShape === 1003, `wrong-shape envelope closed 1003 (${badShape})`)
+    const huge = await raw(JSON.stringify({ t: 'req', id: 1, ev: 'room:create', data: { junk: 'x'.repeat(2 * 1024 * 1024) } }))
+    assert(huge === 1009, `oversized frame closed 1009 (${huge})`)
+    assert(alive(), 'server alive after the hostile frames')
+
+    // the keepalive: a flood of pings never trips the bucket and is
+    // answered entirely at the transport level
+    const pongs = await new Promise((resolve) => {
+      const w = new WebSocket(`ws://localhost:${PORT}/ws?key=${PARTY_KEY}`)
+      let count = 0
+      w.on('open', () => {
+        for (let i = 0; i < 500; i++) w.send('ping')
+        w.send(JSON.stringify({ t: 'req', id: 1, ev: 'room:create', data: {} }))
+      })
+      w.on('message', (m) => {
+        if (String(m) === 'pong') count++
+        else {
+          const f = JSON.parse(String(m))
+          if (f.t === 'ack') resolve({ pongs: count, ack: f.res })
+        }
+      })
+      w.on('close', () => resolve({ pongs: count, ack: null }))
+      setTimeout(() => resolve({ pongs: count, ack: null }), 5000)
+    })
+    assert(pongs.pongs === 500, `the ping flood was answered in full (${pongs.pongs}/500)`)
+    assert(pongs.ack && pongs.ack.ok === true, 'a normal event still acks right behind the ping flood')
+    assert(alive(), 'server alive after the ping flood')
+  }
+
   console.log(failed === 0 ? '\nMALFORMED-PAYLOAD TEST PASSED ✅' : `\nMALFORMED-PAYLOAD TEST FAILED (${failed}) ❌`)
 } catch (e) {
   failed++
@@ -807,4 +857,5 @@ try {
 }
 
 process.exit(failed === 0 && !server.dead ? 0 : 1)
+
 

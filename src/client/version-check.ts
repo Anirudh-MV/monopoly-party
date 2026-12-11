@@ -55,6 +55,10 @@ export function startUpdater(opts: UpdaterOptions): void {
   // the deploy alarm: every deploy restarts the server, which drops and
   // reconnects every socket — a forced check lands the banner in seconds
   opts.socket.on('connect', () => check(opts, true))
+  // protocol-mismatch close (4426): the server moved to a generation this
+  // bundle cannot speak — no reconnect will land, so the pill must fire
+  // directly off the close, not off a 'connect' that never comes
+  opts.socket.on('update', () => check(opts, true))
   // backgrounded phones: OS timers are throttled by design, so the unlock
   // path is the visibilitychange → visible check (throttled)
   document.addEventListener('visibilitychange', () => {

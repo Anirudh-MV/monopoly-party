@@ -16,5 +16,5 @@
 export { commit, decisionFor, debtAutoActions, remedyActionsFor, auctionGraceActions, forfeitSeat } from './clock.js'
 export { validateSnapshot, type RoomSnapshot } from './persist.js'
 export { flushSnapshots } from './node-store.js'
-export { attach } from './sockets.js'
+export { sweepIdleRooms, attach, type WsGate } from './sockets.js'
 export { DEFAULT_ROUNDS_CAP, type Room } from './core.js'
