@@ -29,14 +29,21 @@ benchmark of the real engine. The binding quota is **SQLite rows written
 | Static asset requests | **free, unlimited** | 18 files / 10.4 MB, limits are 20k files / 25 MiB each. |
 | Storage | 5 GB total | ~66 KB/room (measured max, 8p, 35 rounds); expiry `deleteAll()` reclaims. |
 
-**CPU per invocation: 10 ms on Free** (DO invocations — WS message, fetch,
-alarm — share the Workers plan limit; the "30 s default" in the DO docs table
-is Paid-only). Measured locally on the real engine (`applyAction` + 9 views +
-all stringify + snapshot stringify, 6,992 actions): **avg 1.17 ms, p95
-1.94 ms, p99 3.26 ms, max 17.4 ms** (4/6992 over 10 ms — JIT/GC outliers; the
-runtime tolerates occasional overruns). Phase 0 (§8) re-measures this on real
-Workers before Phase 3; **[ruled]** if the probe fails the 2×-p99 bar
-(≥ 6.5 ms), the council reconvenes before Phase 3 — no silent downgrade.
+**CPU per invocation: the Free plan's "10 ms" is a soft throttle, not a
+burst kill line — measured (Phase 0, Dec 2026).** A wrangler-deployed
+probe (plain Worker + SQLite DO burning a parameterized imul loop)
+showed: the DO sustained **500M iterations ≈ 687 ms of continuous CPU,
+3/3 attempts, zero error-1102 kills at any rung**; the plain Worker
+failed only at ~500–750 ms (503 error page) — i.e. the DO is at least as
+permissive as the Worker, and both tolerate two orders of magnitude
+more than the docs' 10 ms for single bursts. Sustained abuse presumably
+still gets throttled/terminated eventually. Against our measured engine
+cost — avg 1.17 ms, p95 1.94 ms, **p99 3.26 ms** per action (applyAction
++ 9 views + all stringify + snapshot, 6,992 actions) — the headroom is
+~200× at p99. The Phase 0 gate (budget ≥ 2× p99 = 6.5 ms) **PASSED with
+~105× margin**. Caveat kept: single-burst tolerance is not a sustained
+budget; nothing in this app runs hot (≈1.4k invocations/game, each
+≤5 ms p99). The binding free-tier constraint remains rows written (§1).
 
 When a quota exhausts, that operation errors until 00:00 UTC — no charge
 ever. §6 defines the user-facing degradation.
@@ -256,27 +263,36 @@ adapter speaks the same envelope so smoke/malformed run unchanged.
   the new `npm run clockcheck` suite (32 checks).
 - 5-char room codes with legacy-4 tolerance (`src/shared/codes.ts`).
 
-## 8. Phase 0 — CPU/limits probe (needs `wrangler login` once)
+## 8. Phase 0 — CPU/limits probe (COMPLETE — gate passed)
 
 The CF **MCP cannot deploy DO workers** (its `migrations`/`exports` schemas
 fail validation — verified live), so the spike and all production deploys go
-through **wrangler**. `scripts/cf-cpu-probe/` holds a ready-to-run probe
-(plain Worker + SQLite DO burning a parameterized iteration count).
-Procedure: `npx wrangler login` once → `npx wrangler deploy -c
-scripts/cf-cpu-probe/wrangler.jsonc` → `node
-scripts/cf-cpu-probe/run-probe.mjs` → record the ladder results here →
-`npx wrangler delete --name monopoly-cpu-probe`. **Gate: measured DO budget
-≥ 6.5 ms (2× our 3.26 ms p99) before Phase 3 starts.** Deploys mint build
-IDs the same way as today (`scripts/build-clients.mjs` bakes them; the
-Worker's `/version` serves `env.BUILD`); **[ruled — Director]** the deploy
-procedure (wrangler, build-ID parity, check-live-rooms-first) replaces the
-droplet section in AGENTS.md at cutover.
+through **wrangler**. `scripts/cf-cpu-probe/` holds the probe (plain Worker +
+SQLite DO burning a parameterized iteration count) — kept for re-runs.
+
+**Run results (Dec 11 2026, account `1edbe6d6…`, workers.dev subdomain
+`anirudhmv21`):** RTT floor 115 ms; DO rung ladder 10M→500M iterations,
+3/3 ok at every rung, **zero error-1102 kills anywhere**; largest DO rung
+500M @ 802 ms wall ≈ **687 ms sustained CPU** (slope ~1.4 ms/1M iters);
+plain Worker failed at 400M (~530–740 ms, Cloudflare 503 error page) —
+the DO is at least as permissive as the Worker. **Gate (≥ 6.5 ms): passed
+with ~105× margin.** Interpretation and caveat recorded in §1. The probe
+worker was deleted after the run (the scaffold stays for re-measurement).
+Procedure for re-runs: `npx wrangler deploy -c scripts/cf-cpu-probe/wrangler.jsonc`
+→ wait ~30 s for edge propagation (fresh deploys 404/503 briefly — the
+first ladder attempt hit exactly that) → `node scripts/cf-cpu-probe/run-probe.mjs`
+→ `npx wrangler delete --name monopoly-cpu-probe --force`.
+Deploys mint build IDs the same way as today (`scripts/build-clients.mjs`
+bakes them; the Worker's `/version` serves `env.BUILD`); **[ruled —
+Director]** the deploy procedure (wrangler, build-ID parity,
+check-live-rooms-first) replaces the droplet section in AGENTS.md at
+cutover.
 
 ## 9. Phases, acceptance, and the cutover bar
 
 | Phase | Scope | Exit check | Status |
 |---|---|---|---|
-| 0 | CPU probe via wrangler | measured DO CPU budget ≥ 6.5 ms, written into §1 | pending `wrangler login` |
+| 0 | CPU probe via wrangler | measured DO CPU budget ≥ 6.5 ms, written into §1 | **passed** — DO sustained ~687 ms with zero kills (~105× the 6.5 ms bar; results in §1, probe deleted) |
 | 1 | RoomRuntime ports on Node + M2 + 5-char codes | all suites green; no behavior change | **shipped** (`c4d3abb`, `e800cf9`, §7) |
 | 2 | Envelope + Link + Node `ws` adapter | smoke/malformed green over the new transport; unbounded backoff + 4426→pill pinned | **shipped** (`d9c0ee9`, + verification fold-ins; 21-check `linkcheck` suite) |
 | 3 | RoomDO + Worker (domains, Turnstile, WAF rule on `/ws/*`, quota UX per §6) | vitest-pool-workers: join/rejoin/alarm-expiry/import-export; **deploy-mid-game rejoin incl. the TV socket**; constructor CPU ≤ 2 ms; unknown-code path minimal (one read, no writes, distinct close); reset flow per §5.6; concurrent-mint test per §5.7; quota state per §6 (limited room still auto-plays + broadcasts); `scenarios`+`remedy` re-run under the workers pool | — |
