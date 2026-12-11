@@ -95,6 +95,16 @@ export default {
     }
 
     // ── The static site ──
+    // The app's entry pages: the droplet's express routes mapped onto
+    // asset fetches (assets alone would look for index.html, which the
+    // app has never had — host.html is the TV's landing).
+    const ENTRIES: Record<string, string> = {
+      '/': '/host.html',
+      '/join': '/controller.html',
+      '/simulate': '/sim.html',
+    }
+    const entry = ENTRIES[url.pathname]
+    if (entry) return env.ASSETS.fetch(new Request(new URL(entry, url), req))
     return env.ASSETS.fetch(req)
   },
 }
