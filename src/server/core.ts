@@ -5,7 +5,8 @@
 // of imports from the other server modules, so everything else layers on
 // top of it (clock → persist → lobby/god → sockets).
 
-import { randomUUID } from 'node:crypto'
+// Global crypto.randomUUID (identical values to node:crypto's; keeps
+// this module loadable inside a Durable Object where node: is off).
 import type { PlayerMeta } from '../shared/engine.js'
 import { CODE_CHARS, CODE_LEN } from '../shared/codes.js'
 import type { GameState, LobbyInfo, LobbyPlayer } from '../shared/types.js'
@@ -127,7 +128,7 @@ export function mintRoom(
 ): Room {
   return {
     code: newCode(has),
-    hostToken: randomUUID(),
+    hostToken: crypto.randomUUID(),
     hostPlayerId: null,
     turnTimeoutMs,
     roundsCap,

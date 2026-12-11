@@ -1,0 +1,34 @@
+// The single production worker: static assets + the WS gateway + the
+// Durable Objects. Staging deploys go to monopoly-party.<subdomain>.workers.dev
+// (workers_dev default-on); the custom domains (party.anirudhmv.in,
+// party-ws.anirudhmv.in) attach at cutover.
+//
+// Deploy (from the repo root, after committing so the build id matches):
+//   node scripts/deploy-worker.mjs [page-host]
+//     page-host defaults to party.anirudhmv.in; staging deploys pass
+//     the workers.dev host so join URLs are correct before the domain
+//     cut. BUILD is stamped from dist/build-id.json (minted by the
+//     client build — run npm run build:clients first).
+{
+  "name": "monopoly-party",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "public",
+    "not_found_handling": "404-page"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "RoomDO" },
+      { "name": "CODES", "class_name": "CodesDO" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RoomDO", "CodesDO"] }],
+  "vars": {
+    "PAGE_HOST": "party.anirudhmv.in",
+    "PROTOCOL_MIN": "1",
+    "PROTOCOL_MAX": "1",
+    "BUILD": "dev"
+  },
+  "observability": { "enabled": true }
+}

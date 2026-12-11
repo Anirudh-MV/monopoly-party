@@ -1,0 +1,24 @@
+// The worker program: the gateway + RoomDO/CodesDO + the runtime slice
+// they load (core/ports/clock/lobby/god/persist/dispatch + shared), and
+// NOTHING Node-shaped (no node-store, no sockets.ts, no index.ts — the
+// Node adapter has its own program in tsconfig.server.json). Checked
+// against @cloudflare/workers-types; wrangler's bundler does the emit.
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["@cloudflare/workers-types"],
+    "lib": ["ES2022"]
+  },
+  "include": [
+    "src/worker/**/*.ts",
+    "src/server/core.ts",
+    "src/server/ports.ts",
+    "src/server/clock.ts",
+    "src/server/lobby.ts",
+    "src/server/god.ts",
+    "src/server/persist.ts",
+    "src/server/dispatch.ts",
+    "src/shared/**/*.ts"
+  ]
+}
