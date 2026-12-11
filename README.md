@@ -82,7 +82,8 @@ npm run dev
   that drop mid-auction. Every handler runs inside a guard, so a
   malformed message can never crash the process — and one connection
   belongs to exactly one room.
-- **`src/server/index.ts`** — express + socket.io; binds `0.0.0.0` so LAN phones
+- **`src/server/index.ts`** — express + the `/ws` WebSocket upgrade (the
+  JSON-envelope transport, `src/client/link.ts`); binds `0.0.0.0` so LAN phones
   can reach it, prints its LAN URL at startup.
 - **`src/client/host/`** — the TV app: lobby (code + QR), 11×11 board, tokens,
   ownership tinting, houses/hotels, auction + card + debt overlays, activity feed.
@@ -185,7 +186,7 @@ correct for local play. `SNAP_DIR` relocates room snapshots (default
 ### Party gate — short-lived public instances (`PARTY_KEY`)
 
 Game night on a public IP for one evening? Set a shared secret and every
-route — pages, bundles, and the Socket.IO handshake — requires it:
+route — pages, bundles, and the `/ws` upgrade — requires it:
 
 ```bash
 PARTY_KEY=some-long-passphrase PUBLIC_URL=https://monopoly.example.com npm start
@@ -200,7 +201,8 @@ Three ways in:
   the room — room codes still do that.)
 - **HTTP Basic auth** (the 401 challenge is kept as a desktop/curl fallback):
   any username, the party key as the password.
-- **Raw clients**: `Authorization: Bearer <key>`, or socket `auth: { key }`.
+- **Raw clients**: `Authorization: Bearer <key>`, Basic auth, or the
+  WebSocket URL's `?key=` query parameter.
 
 Smart-TV browsers are unreliable with 401 dialogs (and with the WebGL the TV
 view needs) — drive the big screen from a laptop over HDMI or cast a tab, and

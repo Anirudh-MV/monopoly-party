@@ -144,9 +144,9 @@ export function mintRoom(
 }
 
 // True if this socket is the player's CURRENT connection for its seat. A
-// stale socket (phone already rejoined elsewhere; socket.io notices the old
-// one ~45s later) must never act, leave, or hand over duties for a seat
-// it no longer holds.
+// stale socket (phone already rejoined elsewhere; the server heartbeat
+// reaps the old one within ~60-90s) must never act, leave, or hand over
+// duties for a seat it no longer holds.
 export function isCurrentConnection(room: Room, data: SocketData, socketId: string): boolean {
   if (data.role !== 'player' || !data.playerId) return false
   const e = room.players.find((x) => x.meta.id === data.playerId)

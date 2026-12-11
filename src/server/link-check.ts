@@ -172,6 +172,51 @@ function rig(): { sockets: FakeSocket[]; link: Link; connect: () => FakeSocket }
   check(made.length === 1, 'reconnect:false never dials again')
 }
 
+// ── 7. A superseded mid-handshake attempt can never wedge the link ──
+// The visibility kick can dial again while a previous attempt is still
+// connecting. The stale attempt's late open must be closed on arrival,
+// and its late close must not count as OUR disconnect (the wedge the
+// verification review flagged).
+{
+  const made: FakeSocket[] = []
+  const link = new Link(() => 'ws://test/ws', {
+    makeSocket: () => {
+      const s = new FakeSocket('ws://test/ws')
+      made.push(s)
+      return s
+    },
+  })
+  // the first attempt is in flight (unopened); a kick dials again
+  ;(link as unknown as { open: () => void }).open()
+  check(made.length === 2, 'the supersede dial happened')
+  const [stale, live] = made
+  let connects = 0
+  let disconnects = 0
+  link.on('connect', () => {
+    connects++
+  })
+  link.on('disconnect', () => {
+    disconnects++
+  })
+  live.open() // the live attempt completes
+  check(link.connected && connects === 1, 'the live attempt connected')
+  // the STALE attempt completes late: it must be closed, not adopted
+  let staleClosed = false
+  const staleOnclose = stale.onclose
+  stale.onclose = (e) => {
+    staleClosed = true
+    staleOnclose?.(e) // keep the Link's own (identity-guarded) path live
+  }
+  stale.open()
+  await sleep(100)
+  check(link.connected && connects === 1 && disconnects === 0, 'a stale open was closed, not adopted')
+  check(staleClosed, 'the stale socket was closed on arrival')
+  // and a stale death later is not our disconnect either
+  stale.closed(1006)
+  check(link.connected && disconnects === 0, 'a stale close is not our disconnect (no wedge)')
+  link.disconnect()
+}
+
 console.log('')
 if (failed > 0) {
   console.error(`LINK CHECK FAILED: ${failed} failed, ${passed} passed`)

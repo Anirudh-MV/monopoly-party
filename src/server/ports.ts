@@ -1,7 +1,8 @@
 // ── The runtime ports ──
 // The seams every room-logic module flows through, so the same engine
 // layer can run unchanged on two hosts:
-//   - the Node adapter (socket.io + fs snapshots + two setTimeout fuses)
+//   - the Node adapter (ws-envelope sockets + fs snapshots + two
+//     setTimeout fuses)
 //   - a future Durable Object adapter (hibernatable WebSockets + SQLite
 //     rows + one multiplexed alarm)
 //

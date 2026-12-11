@@ -87,8 +87,9 @@ function clientIp(headers: IncomingHttpHeaders, remote: string | undefined): str
 
 const app = express()
 
-// HTTP gate: pages and bundles. Engine.io handshakes never pass through
-// express, so the socket side is guarded separately below (io.use).
+// HTTP gate: pages and bundles. WebSocket upgrades never pass through
+// express, so the socket side is guarded separately below (the /ws
+// upgrade gate).
 if (PARTY_KEY) {
   app.use((req, res, next) => {
     try {

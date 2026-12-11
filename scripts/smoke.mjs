@@ -1,6 +1,6 @@
 // End-to-end smoke test: boots the real server, drives a real game over the
-// socket.io clients (one TV + three phones), then breaks a connection and
-// proves reconnect works. Run: npm run smoke
+// ws-envelope transport (one TV + three phones), then breaks a connection
+// and proves reconnect works. Run: npm run smoke
 
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -389,7 +389,8 @@ try {
 
   // ── a stale socket must not steal the crown ──
   // The host's phone reconnects on a new socket; only afterwards does the
-  // OLD socket get closed (in real life socket.io notices ~45s later).
+  // OLD socket get closed (in real life the heartbeat reaps it within
+  // ~60-90s).
   {
     const old = phones[0].sock
     const fresh = connect()

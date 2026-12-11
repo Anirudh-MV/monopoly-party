@@ -373,6 +373,12 @@ export function attach(
       const handler = handlers.get(frame.ev)
       // An unknown event is dropped silently, exactly as socket.io did —
       // the suites pin that posture and no ack exists to answer it.
+      // ONE deliberate deviation from byte-parity (recorded per the
+      // workflow's step 6): the rate token is taken BEFORE the handler
+      // lookup, so junk-event floods now trip the bucket — under
+      // socket.io unknown events never reached the per-event wrapper
+      // and were free. Strictly safer on a public instance; no real
+      // client emits unknown events.
       if (!handler) return
       safe(frame.ev, ack, () => handler(frame.data, ack))
     })

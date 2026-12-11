@@ -130,10 +130,21 @@ export class Link {
 
   private open(): void {
     if (this.closedByUs) return
-    let opened = false
+    // A previous attempt may still be CONNECTING when the visibility
+    // kick dials again — this attempt supersedes it, and every handler
+    // below is identity-guarded so a late stale open/close can never
+    // wedge the live socket (a stale open gets closed on arrival; a
+    // stale close is not our disconnect).
     const ws = (this.ws = this.options.makeSocket(this.urlFn()))
     ws.onopen = () => {
-      opened = true
+      if (this.ws !== ws) {
+        try {
+          ws.close()
+        } catch {
+          /* already gone */
+        }
+        return
+      }
       this.connected = true
       this.attempt = 0
       this.pingTimer = setInterval(() => {
@@ -148,6 +159,7 @@ export class Link {
       this.fire('connect')
     }
     ws.onmessage = (e) => {
+      if (this.ws !== ws) return // superseded mid-handshake
       if (e.data === 'pong') return
       let m: unknown
       try {
@@ -165,7 +177,8 @@ export class Link {
       }
     }
     ws.onclose = (e) => {
-      if (this.ws === ws) this.dropSocket()
+      if (this.ws !== ws) return // superseded: not our disconnect
+      this.dropSocket()
       this.connected = false
       for (const a of this.acks.values()) a({ ok: false, error: 'Connection lost' })
       this.acks.clear()
@@ -184,7 +197,6 @@ export class Link {
         this.retryTimer = null
         this.open()
       }, backoff)
-      void opened // kept for readability of the close-vs-never-opened case
     }
   }
 

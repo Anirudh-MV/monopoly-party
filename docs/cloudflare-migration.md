@@ -1,10 +1,12 @@
 # Cloudflare migration spec — Monopoly Party
 
-Status: **council-reviewed; Phase 1 shipped.** Base commit `d752596`; Phase 1
+Status: **council-reviewed; Phases 1 + 2 shipped.** Base commit `d752596`; Phase 1
 landed as `c4d3abb` (ports refactor) + `e800cf9` (fuse checks) + the 5-char
-ruling. Target: replace the DigitalOcean droplet with a single Cloudflare
-Worker on the **Free plan** ($0 guaranteed — free limits fail closed, never
-bill), serving the public without a party key at `party.anirudhmv.in`, WS
+ruling; Phase 2 landed as `d9c0ee9` (socket.io replaced by the JSON envelope
+over plain WebSockets, verified against the spec's §4.3 bar). Target:
+replace the DigitalOcean droplet with a single Cloudflare Worker on the
+**Free plan** ($0 guaranteed — free limits fail closed, never bill),
+serving the public without a party key at `party.anirudhmv.in`, WS
 gateway at `party-ws.anirudhmv.in`.
 
 This revision folds in the four council reviews (Game Designer, UX, UI,
@@ -276,7 +278,7 @@ droplet section in AGENTS.md at cutover.
 |---|---|---|---|
 | 0 | CPU probe via wrangler | measured DO CPU budget ≥ 6.5 ms, written into §1 | pending `wrangler login` |
 | 1 | RoomRuntime ports on Node + M2 + 5-char codes | all suites green; no behavior change | **shipped** (`c4d3abb`, `e800cf9`, §7) |
-| 2 | Envelope + Link + Node `ws` adapter | smoke/malformed green over the new transport; unbounded backoff + 4426→pill pinned | next |
+| 2 | Envelope + Link + Node `ws` adapter | smoke/malformed green over the new transport; unbounded backoff + 4426→pill pinned | **shipped** (`d9c0ee9`, + verification fold-ins; 21-check `linkcheck` suite) |
 | 3 | RoomDO + Worker (domains, Turnstile, WAF rule on `/ws/*`, quota UX per §6) | vitest-pool-workers: join/rejoin/alarm-expiry/import-export; **deploy-mid-game rejoin incl. the TV socket**; constructor CPU ≤ 2 ms; unknown-code path minimal (one read, no writes, distinct close); reset flow per §5.6; concurrent-mint test per §5.7; quota state per §6 (limited room still auto-plays + broadcasts); `scenarios`+`remedy` re-run under the workers pool | — |
 | 4 | Staging soak: 8-phone game, iOS lock/unlock, redeploy mid-game, audio on iOS (no Range support on assets) | full 35-round bot game + redeploy mid-game on staging; countdown *resumes* after rejoin (the F1/F2 user-visible signature) | — |
 | 5 | Cutover | the Director's ten-point bar below | — |
