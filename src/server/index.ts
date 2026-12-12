@@ -141,6 +141,26 @@ app.get('/version', (_q, res) => {
   res.set('Cache-Control', 'no-store')
   res.json({ id: currentBuildId() })
 })
+// Room creation over HTTP (parity with the Cloudflare gateway's
+// POST /api/rooms): the TV mints its room here, then dials /ws/CODE and
+// claims it with room:hostJoin. The per-socket counters of the legacy
+// room:create event don't apply to an anonymous POST — the party gate
+// owns abuse on this host.
+app.post('/api/rooms', (_q, res) => {
+  const room = roomsApi.mint()
+  if (!room) {
+    res.set('Cache-Control', 'no-store')
+    return res.status(503).json({ ok: false, error: 'Server is full — try again in a few minutes' })
+  }
+  res.set('Cache-Control', 'no-store')
+  res.json({ ok: true, code: room.code, hostToken: room.hostToken, urls: joinUrls(room.code) })
+})
+// The client's boot config (Turnstile lives on the Cloudflare host; the
+// Node party gate is the door here).
+app.get('/api/config', (_q, res) => {
+  res.set('Cache-Control', 'no-store')
+  res.json({ turnstileSitekey: null })
+})
 app.use(express.static(pub))
 app.get('/', (_q, res) => res.sendFile(path.join(pub, 'host.html')))
 app.get('/join', (_q, res) => res.sendFile(path.join(pub, 'controller.html')))
@@ -198,7 +218,7 @@ function joinUrls(code?: string): string[] {
   return urls
 }
 
-attach(http, joinUrls, path.resolve(process.env.SNAP_DIR ?? 'snapshots'), wsGate)
+const roomsApi = attach(http, joinUrls, path.resolve(process.env.SNAP_DIR ?? 'snapshots'), wsGate)
 
 // A restart must not lose acknowledged moves: snapshot writes are batched
 // over ~250ms, so flush whatever is pending before the process goes down.

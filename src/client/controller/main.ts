@@ -35,6 +35,7 @@ import {
   setLastCardSeq,
   setLobby,
   setLobbySel,
+  setMyCode,
   setMyPlayerId,
   setMyToken,
   setPopGuard,
@@ -141,6 +142,7 @@ socket.on('room:closed', (p: { code?: string }) => {
   localStorage.removeItem('mp-playerid')
   setMyToken(null)
   setMyPlayerId(null)
+  setMyCode(null)
   setLobby(null)
   setView(null)
   setComposer(null)
@@ -162,6 +164,7 @@ socket.on('kicked', () => {
   localStorage.removeItem('mp-playerid')
   setMyToken(null)
   setMyPlayerId(null)
+  setMyCode(null)
   setLobby(null)
   setView(null)
   setComposer(null)

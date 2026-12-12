@@ -462,7 +462,9 @@ export class RoomDO extends DurableObject<Env> {
       const a = ws.deserializeAttachment() as Att
       if (a.code !== old.code) continue
       if (a.role === 'host' || a.role === 'watcher') {
-        ws.send(evFrame('room:moved', { code: next.code, hostToken: next.hostToken, urls }))
+        // the initiator learns everything via the ack — a second
+        // room:moved would race its own re-dial
+        if (a.sid !== att.sid) ws.send(evFrame('room:moved', { code: next.code, hostToken: next.hostToken, urls }))
       } else if (a.role === 'player') {
         ws.send(evFrame('room:closed', { code: next.code }))
       }

@@ -97,6 +97,12 @@ button.tiny { min-height: 4.2vh; font-size: 2.3vh; font-weight: 600; padding: 0.
 .logo { font-size: 12vh; }
 .landing h1, .lobby h1 { font-size: 7.5vh; letter-spacing: 0.02em; color: var(--ink); font-weight: 800; }
 .tag { color: var(--dim); font-size: 3.2vh; font-weight: 600; }
+/* the landing's status line (a closed room, a failed check): the same
+   register as the update pill — attention, not alarm */
+.landing .hint.status { color: var(--ink); font-weight: 700; border: 0.3vh solid var(--money-bright); border-radius: 1.6vh; padding: 1.2vh 2vh; max-width: 60vw; }
+/* the inline human check under the create button: the widget's
+   flexible mode stretches; the frame matches the room card */
+.tsbox { min-width: 34vw; max-width: 46vw; min-height: 14vh; display: flex; align-items: center; justify-content: center; border: 0.3vh solid var(--edge, var(--ink)); border-radius: 1.6vh; padding: 1.6vh; background: var(--panel); }
 .lobby { flex-direction: row; gap: 4vw; }
 .roomcard, .joined {
   background: var(--panel);

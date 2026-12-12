@@ -16,7 +16,7 @@ import { cardFace, deedChip, deedFull } from '../deed-card.js'
 import type { ColorGroup, HostView, LobbyInfo, PlayerState } from '../../shared/types.js'
 import { Board3D } from './board3d.js'
 import { announce, bruh, doublesStreak, heeHee, setVoiceEnabled, unlockAudio, voiceEnabled } from './voice.js'
-import { Link, type LinkSocket } from '../link.js'
+import { BoundSocket, makeBrowserSocket, wsUrl } from '../bound-socket.js'
 import { startUpdater } from '../version-check.js'
 
 interface HostAck {
@@ -93,14 +93,21 @@ function sendGod(payload: Record<string, unknown>, onResult?: (res: Record<strin
   })
 }
 
-const socket = new Link(() => `${location.origin.replace(/^http/, 'ws')}/ws`, {
-  // one controlled cast at the transport boundary (see net.ts)
-  makeSocket: (u) => new WebSocket(u) as unknown as LinkSocket,
+// The TV's room-bound socket: the URL is the room on the DO host (the
+// Node host accepts the same shape). An unknown-room close lands on
+// the start screen with the explanation — never a silent re-mint
+// (creation is a deliberate act on the public host).
+const socket = new BoundSocket({
+  url: wsUrl,
+  makeSocket: makeBrowserSocket,
+  onNoRoom: () => {
+    landWithStatus('Your last room closed while this screen was away — start a fresh one below.')
+  },
 })
 // update detection: the TV runs for hours — prompt when the server moves
 // on to a newer build (reload is safe: the host token reclaims the seat)
 startUpdater({
-  socket,
+  socket: { on: (ev: string, fn: () => void) => socket.on(ev, fn) },
   title: 'Update ready',
   note: 'A new version is live. Refresh — your room and game are safe.',
   button: 'Refresh now',
@@ -171,8 +178,8 @@ function setRoomInUrl(code: string | null): void {
   history.replaceState(null, '', u.href)
 }
 
-// Adopt a room this screen now hosts — shared by create, reset (ack) and
-// room:moved (co-host tabs), so the three paths can't drift.
+// Adopt a room this screen now hosts — shared by the create POST,
+// reset (ack) and room:moved (co-host tabs), so the paths can't drift.
 function adoptRoom(res: { code?: string; hostToken?: string; urls?: string[] }): void {
   if (!res.code || !res.hostToken) return
   localStorage.setItem(`mp-host-${res.code}`, res.hostToken)
@@ -188,17 +195,126 @@ function adoptRoom(res: { code?: string; hostToken?: string; urls?: string[] }):
   render()
 }
 
-function createRoom(): void {
-  socket.emit('room:create', (res: HostAck) => {
-    if (!res.ok) return
-    adoptRoom(res)
+// The landing's status line (a closed room, a failed check) — shown on
+// the start screen, cleared by the next render cycle that shows a room.
+let landingStatus = ''
+function landWithStatus(msg: string): void {
+  landingStatus = msg
+  lobby = null
+  view = null
+  gameBuilt = false
+  render()
+}
+
+// ── Start a party: the deliberate create ──
+// A fresh visit gets the start screen (the old silent auto-mint cannot
+// survive the public host's human check — a challenge needs a gesture).
+// One POST mints the room on both hosts, then this screen dials it and
+// claims the host seat.
+async function startParty(): Promise<void> {
+  const cfg = await fetch('/api/config', { cache: 'no-store' }).then((r) => r.json()).catch(() => null)
+  let turnstileToken: string | undefined
+  if (cfg?.turnstileSitekey) {
+    const token = await armTurnstile(String(cfg.turnstileSitekey))
+    if (!token) {
+      landWithStatus('That check did not pass — no room was created. Give it another go.')
+      return
+    }
+    turnstileToken = token
+  }
+  const res = await fetch('/api/rooms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ turnstileToken }),
+  })
+    .then((r) => r.json())
+    .catch(() => null)
+  if (!res?.ok) {
+    landWithStatus(res?.error ?? 'Could not start a room — give it another go.')
+    return
+  }
+  landingStatus = ''
+  adoptRoom(res)
+  dialAttach(String(res.code))
+}
+
+// The human check, inline under the create button (sized and themed on
+// the start screen; the token rides the create POST).
+function armTurnstile(sitekey: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const host = $app.querySelector('.landing')
+    if (!host) return resolve(null)
+    const box = document.createElement('div')
+    box.className = 'tsbox'
+    host.appendChild(box)
+    const done = (t: string | null): void => resolve(t)
+    const boot = (): void => {
+      const w = window as unknown as { turnstile?: { render: (el: HTMLElement, o: Record<string, unknown>) => void } }
+      w.turnstile?.render(box, {
+        sitekey,
+        theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
+        callback: (t: string) => done(t),
+        'error-callback': () => done(null),
+        'expired-callback': () => done(null),
+      })
+    }
+    const w = window as unknown as { turnstile?: unknown }
+    if (w.turnstile) boot()
+    else {
+      const s = document.createElement('script')
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+      s.async = true
+      s.onload = boot
+      s.onerror = () => done(null)
+      document.head.appendChild(s)
+    }
+    setTimeout(() => done(null), 60_000) // a forgotten tab gives up quietly
   })
 }
 
-function watchRoom(code: string, onFail: () => void): void {
+// ── Attach this screen to a room's endpoint ──
+// The primary TV reclaims its host seat (the token is per-code); a
+// screen that never hosted the link mirrors it instead. onConnect fires
+// on EVERY connect of the dial — the reattach after a deploy drop or a
+// Wi-Fi blip rides the same path as the first claim.
+function dialAttach(code: string): void {
+  socket.connectTo(code, () => {
+    const hostToken = localStorage.getItem(`mp-host-${code}`)
+    if (hostToken) {
+      socket.emit('room:hostJoin', { code, hostToken }, (res: HostAck) => {
+        if (res.ok) {
+          urls = res.urls ?? urls
+          // this screen is the primary TV — mirror mode is over
+          if (isWatcher) {
+            watcherCode = null
+            localStorage.removeItem('mp-watch')
+            setWatcher(false)
+          }
+        } else {
+          // the room is gone — drop the stale token, land on the start
+          // screen with the explanation
+          localStorage.removeItem(`mp-host-${code}`)
+          setRoomInUrl(null)
+          landWithStatus('Your last room closed while this screen was away — start a fresh one below.')
+        }
+        render()
+      })
+    } else {
+      emitWatch(code)
+    }
+  })
+}
+
+// Mirror a room on this screen (the mirror form, the watcher's
+// room:closed follow): dial the endpoint, then attach read-only.
+function watchRoom(code: string, onFail?: () => void): void {
+  socket.connectTo(code, () => emitWatch(code, onFail))
+}
+
+function emitWatch(code: string, onFail?: () => void): void {
   socket.emit('room:watch', { code }, (res: HostAck) => {
     if (!res.ok) {
-      onFail()
+      onFail?.()
       return
     }
     watcherCode = res.code ?? code
@@ -210,56 +326,15 @@ function watchRoom(code: string, onFail: () => void): void {
   })
 }
 
-// Reconnect the TV whenever the socket (re)connects — survives refreshes,
-// laptop sleeps, and Wi-Fi blips without losing the room.
-socket.on('connect', () => {
+// ── The boot attach: a room in the URL, a stored mirror, or the
+// deliberate start screen for a fresh visit ──
+{
   const urlCode = roomCodeFromUrl()
-  if (urlCode) {
-    const hostToken = localStorage.getItem(`mp-host-${urlCode}`)
-    if (hostToken) {
-      // primary TV reloading its own link — reclaim the host seat
-      socket.emit('room:hostJoin', { code: urlCode, hostToken }, (res: HostAck) => {
-        if (res.ok) {
-          urls = res.urls ?? urls
-          // this screen is the primary TV — mirror mode is over
-          if (isWatcher) {
-            watcherCode = null
-            localStorage.removeItem('mp-watch')
-            setWatcher(false)
-          }
-        } else {
-          // the room is gone — drop the stale token and mint a fresh room
-          localStorage.removeItem(`mp-host-${urlCode}`)
-          setRoomInUrl(null)
-          createRoom()
-        }
-        render()
-      })
-    } else {
-      // this screen never hosted the room in the link — mirror it
-      watchRoom(urlCode, () => {
-        setRoomInUrl(null)
-        if (watcherCode === urlCode) {
-          watcherCode = null
-          localStorage.removeItem('mp-watch')
-        }
-        createRoom()
-      })
-    }
-    return
-  }
-  // no room in the URL: resume a mirror if this screen was one
-  if (watcherCode && CODE_RE.test(watcherCode)) {
-    watchRoom(watcherCode, () => {
-      watcherCode = null
-      localStorage.removeItem('mp-watch')
-      createRoom()
-    })
-    return
-  }
-  // fresh visit — a game starts by default
-  createRoom()
-})
+  if (urlCode) dialAttach(urlCode)
+  else if (watcherCode && CODE_RE.test(watcherCode)) dialAttach(watcherCode)
+  // else: fresh visit — the landing's Start a party button is the door
+  // (no auto-mint; the public host's creation is a deliberate act)
+}
 
 socket.on('lobby', (l: LobbyInfo) => {
   lobby = l
@@ -269,12 +344,19 @@ socket.on('lobby', (l: LobbyInfo) => {
   render()
 })
 
-// A co-host tab when another screen resets the room; a mirror when the
-// room is closed underneath it — the party moved, follow it.
+// A co-host tab when another screen resets the room — the party moved
+// to a NEW endpoint: adopt the fresh code and dial it (the old socket
+// is closing underneath this handler).
 socket.on('room:moved', (p: { code?: string; hostToken?: string; urls?: string[] }) => {
+  if (!p.code || !CODE_RE.test(p.code)) return
+  landingStatus = ''
   adoptRoom(p)
+  dialAttach(p.code)
 })
 
+// The DO's reset/expiry close: a mirror follows the new code; a primary
+// screen (non-watcher) learns the destination via the reset ACK or the
+// moved event instead — the initiator's ack carries it.
 socket.on('room:closed', (p: { code?: string }) => {
   if (!isWatcher) return
   const code = p.code ?? ''
@@ -372,7 +454,7 @@ $app.addEventListener('click', (ev) => {
   const el = (ev.target as HTMLElement).closest('[data-act]') as HTMLElement | null
   if (!el) return
   if (el.dataset.act === 'create') {
-    createRoom()
+    void startParty()
   } else if (el.dataset.act === 'watch') {
     const input = document.getElementById('watchcode') as HTMLInputElement | null
     const code = (input?.value ?? '').trim().toUpperCase()
@@ -412,7 +494,11 @@ $app.addEventListener('click', (ev) => {
         render()
         return
       }
+      // the reset is a cross-DO handoff on the CF host: the ack carries
+      // the fresh room, this screen dials the new endpoint
+      landingStatus = ''
       adoptRoom(res)
+      if (res.code) dialAttach(String(res.code))
     })
   }
 })
@@ -434,8 +520,9 @@ function render(): void {
       <div class="logo">🎲</div>
       <h1>MONOPOLY PARTY</h1>
       <p class="tag">The couch co-op edition — your phone is your wallet.</p>
-      <button class="big" data-act="create">Create a game</button>
-      <p class="hint">A room is being set up for you automatically — this is only a fallback.</p>
+      ${landingStatus ? `<p class="hint status">${esc(landingStatus)}</p>` : ''}
+      <p class="hint">One quick human check keeps party crashers out — your room appears right after.</p>
+      <button class="big" data-act="create">Start a party</button>
       <div class="mirrorbox">
         <p class="hint">The game is already running on another screen? Mirror it here:</p>
         <div class="mirrorform">
@@ -464,6 +551,7 @@ function renderLobby(l: LobbyInfo): void {
         <canvas id="qr" width="260" height="260"></canvas>
         <div class="url">${esc(urls[0] ?? 'http://(this computer\u2019s LAN IP):3000/join')}</div>
         <p class="hint">Scan the QR — or type the URL and code on any phone</p>
+        <p class="hint">Anyone with this code can join — share it with your table.</p>
       </div>
       <div class="joined">
         <h2>PLAYERS · ${l.players.length}</h2>

@@ -56,6 +56,10 @@ export function setLobby(l: LobbyInfo | null): void {
 let myName = ''
 let myToken: string | null = localStorage.getItem('mp-token')
 let myPlayerId: string | null = localStorage.getItem('mp-playerid')
+// The room code rides WITH the token now: on the DO host the socket URL
+// itself is bound to the room (/ws/CODE), so a stored session needs its
+// code to dial home.
+let myCode: string | null = localStorage.getItem('mp-code')
 export function getMyName(): string {
   return myName
 }
@@ -67,12 +71,24 @@ export function getMyToken(): string | null {
 }
 export function setMyToken(token: string | null): void {
   myToken = token
+  if (token == null) localStorage.removeItem('mp-token')
+  else localStorage.setItem('mp-token', token)
 }
 export function getMyPlayerId(): string | null {
   return myPlayerId
 }
 export function setMyPlayerId(id: string | null): void {
   myPlayerId = id
+  if (id == null) localStorage.removeItem('mp-playerid')
+  else localStorage.setItem('mp-playerid', id)
+}
+export function getMyCode(): string | null {
+  return myCode
+}
+export function setMyCode(code: string | null): void {
+  myCode = code
+  if (code == null) localStorage.removeItem('mp-code')
+  else localStorage.setItem('mp-code', code)
 }
 
 // True while a stored rejoin token is being checked — show a connecting card

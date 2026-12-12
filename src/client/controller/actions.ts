@@ -45,6 +45,7 @@ import {
   setLobbyColorSel,
   setLobbySel,
   setMyName,
+  setMyCode,
   setMyPlayerId,
   setMyToken,
   setLobby,
@@ -78,6 +79,7 @@ function performExit(): void {
     localStorage.removeItem('mp-playerid')
     setMyToken(null)
     setMyPlayerId(null)
+    setMyCode(null)
     setLobby(null)
     setView(null)
     setComposer(null)
@@ -138,24 +140,31 @@ export function onActionClick(ev: MouseEvent): void {
       break
     }
     case 'join': {
-      if (!ensureConnected()) return
-      socket.emit('room:join', { code: getJoinCode(), name: getJoinName(), piece: getJoinPiece(), color: getJoinColor() }, (res: JoinAck) => {
-        if (!res.ok) {
-          // a taken model or colour gets crossed out in the grid, not just a toast
-          const m = /(\S+) is already taken/.exec(res.error ?? '')
-          if (m) {
-            if (TOKENS.includes(m[1])) joinTaken.add(m[1])
-            renderJoin()
-            toast(`${m[1]} is taken — pick another`)
-            return
+      const code = getJoinCode()
+      // dial the room's endpoint first (the URL is the room on the DO
+      // host; ignored on Node), then join over the fresh connection
+      socket.connectTo(code, () => {
+        socket.emit('room:join', { code, name: getJoinName(), piece: getJoinPiece(), color: getJoinColor() }, (res: JoinAck) => {
+          if (!res.ok) {
+            // a taken model or colour gets crossed out in the grid, not just a toast
+            const m = /(\S+) is already taken/.exec(res.error ?? '')
+            if (m) {
+              if (TOKENS.includes(m[1])) joinTaken.add(m[1])
+              renderJoin()
+              toast(`${m[1]} is taken — pick another`)
+              return
+            }
+            return toast(res.error ?? 'Could not join')
           }
-          return toast(res.error ?? 'Could not join')
-        }
-        localStorage.setItem('mp-token', res.token ?? '')
-        setMyToken(res.token ?? null)
-        setMyPlayerId(res.playerId ?? null)
-        localStorage.setItem('mp-playerid', getMyPlayerId() ?? '')
-        setMyName(getJoinName())
+          localStorage.setItem('mp-token', res.token ?? '')
+          setMyToken(res.token ?? null)
+          setMyPlayerId(res.playerId ?? null)
+          localStorage.setItem('mp-playerid', getMyPlayerId() ?? '')
+          // the code rides with the session: a stored rejoin needs it to
+          // dial the right room's endpoint
+          setMyCode(res.code ?? code)
+          setMyName(getJoinName())
+        })
       })
       break
     }

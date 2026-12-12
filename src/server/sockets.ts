@@ -27,6 +27,8 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import {
   EMPTY_ROOM_TTL_MS,
   hostRoom,
+  MAX_ROOMS,
+  mintRoom,
   playerRoom,
   ROOM_TTL_MS,
   promoteHostOnDisconnect,
@@ -83,7 +85,7 @@ export function attach(
   getJoinUrls: (code: string) => string[],
   snapshotDir = 'snapshots',
   gate?: WsGate,
-): void {
+): { mint: (opts?: { turnTimeoutMs?: number; roundsCap?: number }) => Room | null } {
   // ── The host's ports (ports.ts defines the seams) ──
   const roomMap = new Map<string, Room>()
   const registry: Registry = {
@@ -151,6 +153,18 @@ export function attach(
   host = { hub: hub(), registry, tokens, store, clock }
   loadSnapshots(host)
 
+  // The HTTP room mint (the express POST /api/rooms route's engine):
+  // the same guards createRoom applies — the registry cap and the
+  // collision-checked code space — minus the per-socket counters an
+  // anonymous HTTP request has no identity for (the PARTY_KEY gate owns
+  // abuse on this host).
+  const mint = (opts?: { turnTimeoutMs?: number; roundsCap?: number }): Room | null => {
+    if (registry.size >= MAX_ROOMS) return null
+    const room = mintRoom(opts?.turnTimeoutMs, opts?.roundsCap, (c) => registry.has(c))
+    registry.set(room)
+    return room
+  }
+
   function hub(): Hub {
     return {
       toHosts: (code, ev, data) => {
@@ -173,11 +187,14 @@ export function attach(
     }
   }
 
-  // ── The WebSocket server: upgrades /ws, gated like every route ──
+  // ── The WebSocket server: upgrades /ws (and /ws/CODE — the code in
+  // the path is IGNORED here: events carry the room codes on this host,
+  // but the shared client dials the DO-shaped URL everywhere), gated
+  // like every route ──
   const wss = new WebSocketServer({ noServer: true })
   server.on('upgrade', (req, socket: Duplex, head) => {
     const path = (req.url ?? '').split('?')[0]
-    if (path !== '/ws') {
+    if (!/^\/ws(\/[A-Za-z0-9]{1,8})?$/.test(path)) {
       socket.write('HTTP/1.1 404 Not Found\r\n\r\n')
       socket.destroy()
       return
@@ -295,6 +312,8 @@ const sid = crypto.randomUUID()
   setInterval(() => {
     safe('idle-room cleanup', undefined, () => sweepIdleRooms(host))
   }, 5 * 60 * 1000).unref?.()
+
+  return { mint }
 }
 
 export { flushSnapshots }

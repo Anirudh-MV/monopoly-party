@@ -63,10 +63,21 @@ function dial(code, events = {}) {
 }
 const ask = (sock, ev, data) => new Promise((res) => sock.emit(ev, data, res))
 
-// 1. version parity
+// 1. version parity + the pages the smoke never fetched the day the
+//    asset path 500'd — every deploy is page-checked from now on
 {
   const v = await fetch(`${BASE}/version`).then((r) => r.json())
   done('/version serves a build id', typeof v.id === 'string' && v.id.length > 3, v.id)
+  for (const [path, needle] of [
+    ['/', 'host.js'],
+    ['/join', 'controller.js'],
+  ]) {
+    const page = await fetch(`${BASE}${path}`).catch(() => null)
+    const html = page ? await page.text().catch(() => '') : ''
+    done(`${path} serves its page + bundle`, page != null && page.status === 200 && html.includes(needle), page ? `status ${page.status}` : 'no response')
+  }
+  const cfg = await fetch(`${BASE}/api/config`).then((r) => r.json()).catch(() => null)
+  done('/api/config answers', cfg != null && 'turnstileSitekey' in cfg)
 }
 
 // 2. create the room (mint + init)

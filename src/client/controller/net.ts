@@ -1,13 +1,18 @@
 // ── Connection lifecycle ──
-// The socket singleton, the update pill, the rejoin-on-reconnect path and
-// the two emit helpers every other module speaks through. The push
-// reactions that span the render/sheet/overlay layers (lobby, view,
-// room:closed, kicked) are registered by main.ts, the composition root.
+// The room-bound socket, the update pill, the rejoin path and the emit
+// helpers every other module speaks through. The push reactions that
+// span the render/sheet/overlay layers (lobby, view, room:closed,
+// kicked) are registered by main.ts, the composition root.
+//
+// The socket is BOUND TO A ROOM: on the Durable Object host the URL
+// itself is the room (/ws/CODE — the code the DO is named by); on the
+// Node host the same URL is accepted with the path code ignored, and
+// events carry the codes as they always have. One client, both hosts.
 
-import { Link, type LinkSocket } from '../link.js'
+import { BoundSocket, makeBrowserSocket, wsUrl } from '../bound-socket.js'
 import { startUpdater } from '../version-check.js'
 import type { Action } from '../../shared/types.js'
-import { getMyPlayerId, getMyToken, setMyPlayerId, setMyToken, setRejoinPending } from './state.js'
+import { getMyCode, getMyPlayerId, getMyToken, setMyCode, setMyPlayerId, setMyToken, setRejoinPending } from './state.js'
 import { toast } from './shared.js'
 import { render } from './screens.js'
 
@@ -25,27 +30,39 @@ export interface RejoinAck {
   error?: string
 }
 
-// Fires on the FIRST connect and on every automatic reconnect (Wi-Fi blip,
-// screen lock, server restart). The stored token reattaches the seat —
-// wallet, deeds and jail cards intact. This is the seamless-rejoin path.
-// Link retries forever with capped jittered backoff, so a pocketed phone
-// always comes back; the visibilitychange hook forces an immediate retry
-// on unlock (iOS suspends timers).
-// (The DOM WebSocket's on* handler types are structurally incompatible
-// with any clean socket interface — one controlled cast at the boundary.)
-export const socket = new Link(() => `${location.origin.replace(/^http/, 'ws')}/ws`, {
-  makeSocket: (u) => new WebSocket(u) as unknown as LinkSocket,
+// The phone's room-bound socket. The DO's unknown-room close clears the
+// stale session and says exactly what happened.
+export const socket = new BoundSocket({
+  url: wsUrl,
+  makeSocket: makeBrowserSocket,
+  onNoRoom: () => {
+    toast('No room with that code')
+    if (getMyToken() != null) {
+      setMyToken(null)
+      setMyPlayerId(null)
+      setMyCode(null)
+      setRejoinPending(false)
+      render()
+    }
+  },
 })
+
 // update detection: pockets hold stale tabs for hours — prompt when the
-// server moves on (reload is safe: the rejoin token restores the seat)
+// server moves on (reload is safe: the rejoin token restores the seat).
+// Registered on the proxy: the forced check rides every (re)connect
+// and the 4426 close, across dials.
 startUpdater({
-  socket,
+  socket: { on: (ev: string, fn: () => void) => socket.on(ev, fn) },
   title: 'Update ready',
   note: 'Tap Refresh — you keep your seat and your cash.',
   button: 'Refresh',
 })
 
-socket.on('connect', () => {
+// The stored session reattaches the seat on every connect — wallet,
+// deeds and jail cards intact. This is the seamless-rejoin path: the
+// token needs its room's code (the DO's URL IS the room), so both ride
+// in storage.
+function rejoinNow(): void {
   const token = getMyToken()
   if (!token) return
   setRejoinPending(true)
@@ -62,7 +79,15 @@ socket.on('connect', () => {
     setRejoinPending(false)
     render()
   })
-})
+}
+
+// A stored session dials its room on load (the update pill + render
+// reactions replay onto the connection automatically).
+{
+  const token = getMyToken()
+  const code = getMyCode()
+  if (token && code) socket.connectTo(code, () => rejoinNow())
+}
 
 // A dead socket silently queues emits forever — every player-initiated
 // send must say so instead of swallowing the tap.

@@ -39,6 +39,12 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url)
 
+    // ── The client's boot config: the Turnstile sitekey when the
+    // challenge is armed (null on ungated staging). ──
+    if (url.pathname === '/api/config') {
+      return Response.json({ turnstileSitekey: env.TURNSTILE_SITE || null }, { headers: { 'Cache-Control': 'no-store' } })
+    }
+
     // ── Room creation (the room:create successor) ──
     if (url.pathname === '/api/rooms' && req.method === 'POST') {
       const body = (await req.json().catch(() => null)) as { turnstileToken?: unknown } | null

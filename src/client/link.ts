@@ -182,7 +182,7 @@ export class Link {
       this.connected = false
       for (const a of this.acks.values()) a({ ok: false, error: 'Connection lost' })
       this.acks.clear()
-      this.fire('disconnect')
+      this.fire('disconnect', { code: e.code, reason: e.reason })
       if (e.code === UPDATE_CLOSE) {
         // The server speaks a different protocol generation: the update
         // pill is the only sane next step, and reconnecting is noise.
