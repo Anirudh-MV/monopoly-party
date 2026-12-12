@@ -1,11 +1,22 @@
 # Cache rules for the Cloudflare assets layer (the droplet's express
 # equivalent lives in src/server/index.ts).
 #
-# The split the hashed pipeline buys: HTML is ALWAYS fresh (no-store —
-# it is the deploy's atomic pointer swap), while every content-hashed
-# artifact is immutable forever — the hash IS the version, so a cached
-# bundle can never be stale by definition.
-/*
+# IMPORTANT: CF _headers rules MERGE on match — a /* catch-all would
+# poison every immutable rule below (no-store + immutable = no-store
+# wins). So the no-store list is exactly the HTML entries, and the
+# hashed families carry the year-long immutable rule alone.
+#
+# The split the hashed pipeline buys: HTML is ALWAYS fresh (it is the
+# deploy's atomic pointer swap), while every content-hashed artifact is
+# immutable forever — the hash IS the version, so a cached bundle can
+# never be stale by definition.
+/
+  Cache-Control: no-store
+
+/join
+  Cache-Control: no-store
+
+/simulate
   Cache-Control: no-store
 
 /host-*
