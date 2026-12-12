@@ -375,6 +375,27 @@ socket.on('view', (v: HostView) => {
   announceView(v)
 })
 
+// The free plan's daily write cap: the TV is the shared explanation
+// surface, so it gets the UNDISMISSABLE center cover (the phones keep
+// their game view under a dismissable banner). The resume time prints
+// in this screen's own clock — never UTC jargon at a party.
+socket.on('room:limited', (p: { limited?: boolean } | undefined) => {
+  const on = Boolean(p?.limited)
+  document.querySelector('.limited-overlay')?.remove()
+  if (!on) return
+  const next = new Date()
+  next.setUTCHours(24, 0, 0, 0)
+  const resume = next.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const overlay = document.createElement('div')
+  overlay.className = 'limited-overlay'
+  overlay.innerHTML = `
+    <div class="cardprompt limited-card">
+      <b>Free hosting cap reached — the game is paused, everything is saved.</b>
+      <span>It resumes at ${esc(resume)}.</span>
+    </div>`
+  document.body.appendChild(overlay)
+})
+
 // ── the announcer ──
 // Diffs consecutive views and narrates the moments: rolls, purchases,
 // rent owed, auctions, arrests, the winner — plus the two card sounds.

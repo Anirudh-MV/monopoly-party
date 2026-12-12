@@ -117,10 +117,17 @@ if (PARTY_KEY) {
   })
 }
 const pub = path.resolve('public')
-// Bundles must never be served stale: idle phone tabs can hold old code
-// for days, which causes missing-button bugs after a deploy.
-app.get(['/host.js', '/controller.js', '/sim.js'], (_q, res, next) => {
+// The hashed pipeline: HTML is the deploy's atomic pointer swap and is
+// never cached; every content-hashed artifact is immutable forever
+// (the hash IS the version — the hash pipeline lives in
+// scripts/build-clients.mjs; on the CF host the same split rides the
+// public/_headers file).
+app.get(['/', '/join', '/simulate'], (_q, res, next) => {
   res.set('Cache-Control', 'no-store')
+  next()
+})
+app.get(/^\/(host|controller|sim|deed)-[0-9a-f]{10}\.(js|css)$/, (_q, res, next) => {
+  res.set('Cache-Control', 'public, max-age=31536000, immutable')
   next()
 })
 // Build id, minted at build time (scripts/build-clients.mjs writes both the

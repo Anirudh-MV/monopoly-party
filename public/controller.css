@@ -563,6 +563,46 @@ main { display: block; }
 }
 @keyframes rise { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
+/* ── connection UX (conn-ux.ts) ── */
+
+/* The quota rest: persistent, DISMISSABLE, above the dock (30) and under
+   the update pill (45) — the wallet and table stay visible underneath;
+   info tone (--money-bright), never error red: this is a scheduled,
+   nobody's-fault condition with a known end. */
+.limited-banner {
+  position: fixed; left: 12px; right: 12px; bottom: calc(70px + env(safe-area-inset-bottom));
+  z-index: 44;
+  background: var(--panel); border: 2px solid var(--money-bright);
+  border-radius: 14px; padding: 12px 14px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+}
+.limited-banner .lb-copy { display: flex; flex-direction: column; gap: 4px; padding-right: 30px; }
+.limited-banner .lb-copy b { color: var(--money-bright); font-size: 15px; }
+.limited-banner .lb-copy span { color: var(--dim, #5b6478); font-size: 13px; line-height: 1.4; }
+.limited-banner .lb-close {
+  position: absolute; top: 6px; right: 8px;
+  background: none; border: none; color: var(--dim, #5b6478);
+  font-size: 20px; line-height: 1; padding: 4px; cursor: pointer;
+}
+
+/* The reconnect blip: slim, fixed, above the dock, pill-family — the
+   game view stays live underneath it. */
+.connbanner {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(70px + env(safe-area-inset-bottom));
+  z-index: 46;
+  background: var(--panel); border: 2px solid var(--edge, #c9cfdd);
+  border-radius: 999px; padding: 8px 16px;
+  font-weight: 600; font-size: 13px; color: var(--dim, #5b6478);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.14);
+}
+
+/* While offline, the countdown chips gray out with the blip — a stale
+   deadline ticking at full colour would be a lie (the freeze-grays-
+   with-a-reason ruling, applied to the transport layer). */
+body.mp-offline .deadline,
+body.mp-offline #waitTail,
+body.mp-offline #barCount { opacity: 0.45; filter: grayscale(1); }
+
 /* ── update prompt (fixed pill, undismissable until refresh) ── */
 .mp-updater {
   position: fixed; bottom: calc(76px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);

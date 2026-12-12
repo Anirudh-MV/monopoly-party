@@ -1,0 +1,21 @@
+# Cache rules for the Cloudflare assets layer (the droplet's express
+# equivalent lives in src/server/index.ts).
+#
+# The split the hashed pipeline buys: HTML is ALWAYS fresh (no-store —
+# it is the deploy's atomic pointer swap), while every content-hashed
+# artifact is immutable forever — the hash IS the version, so a cached
+# bundle can never be stale by definition.
+/*
+  Cache-Control: no-store
+
+/host-*
+  Cache-Control: public, max-age=31536000, immutable
+
+/controller-*
+  Cache-Control: public, max-age=31536000, immutable
+
+/sim-*
+  Cache-Control: public, max-age=31536000, immutable
+
+/deed-*
+  Cache-Control: public, max-age=31536000, immutable

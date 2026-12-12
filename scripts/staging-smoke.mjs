@@ -69,8 +69,8 @@ const ask = (sock, ev, data) => new Promise((res) => sock.emit(ev, data, res))
   const v = await fetch(`${BASE}/version`).then((r) => r.json())
   done('/version serves a build id', typeof v.id === 'string' && v.id.length > 3, v.id)
   for (const [path, needle] of [
-    ['/', 'host.js'],
-    ['/join', 'controller.js'],
+    ['/', '/host-'],
+    ['/join', '/controller-'],
   ]) {
     const page = await fetch(`${BASE}${path}`).catch(() => null)
     const html = page ? await page.text().catch(() => '') : ''

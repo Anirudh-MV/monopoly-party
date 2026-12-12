@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0b0e1a" />
   <title>Monopoly Party — Controller</title>
-  <link rel="stylesheet" href="/controller.css" />
-  <link rel="stylesheet" href="/deed.css" />
+  <link rel="stylesheet" href="{{CONTROLLER_CSS}}" />
+  <link rel="stylesheet" href="{{DEED_CSS}}" />
   <script>document.documentElement.dataset.theme = localStorage.getItem('mp-theme') || 'light'</script>
 </head>
 <body>
@@ -16,6 +16,6 @@
        mounts here. A sibling, not a child — renderGame never touches it;
        updateChrome patches in place. -->
   <div id="chrome"></div>
-  <script type="module" src="/controller.js"></script>
+  <script type="module" src="{{CONTROLLER_JS}}"></script>
 </body>
 </html>

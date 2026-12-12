@@ -56,6 +56,7 @@ import {
   syncBoard,
 } from './overlays.js'
 import { onActionClick, onComposerInput, resetScreenStates } from './actions.js'
+import './conn-ux.js'
 
 // ── The delegated event surface ──
 // One click handler serves BOTH roots: $app (the rebuilt main flow) and

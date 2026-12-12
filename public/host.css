@@ -462,6 +462,24 @@ button:hover { filter: brightness(1.06); }
 .cp-icon { font-size: 7vh; line-height: 1; margin-bottom: 0.8vh; animation: bob 1.1s ease-in-out infinite; }
 @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1vh); } }
 
+/* ── the quota rest (TV center, UNDISMISSABLE) ──
+   Body-level like the update pill: sits above everything inside #app,
+   under the pill itself (z 8) — the pill is the only way back to a
+   working build, so nothing may ever cover it. The cardprompt visual
+   language, the pill's money-bright info tone: a scheduled condition,
+   not a fault. */
+.limited-overlay {
+  position: fixed; inset: 0; z-index: 7;
+  display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+}
+.limited-overlay .limited-card {
+  max-width: 46vw; display: flex; flex-direction: column; gap: 1.2vh;
+  border-color: var(--money-bright);
+}
+.limited-overlay .limited-card b { color: var(--money-bright); font-size: 3.8vh; font-weight: 800; }
+.limited-overlay .limited-card span { color: var(--dim); font-size: 2.9vh; font-weight: 600; }
+
 .cardbox3d { perspective: 800px; }
 /* the reveal card itself is the shared card face (deed.css); the
    revealcard/wheelcard wrappers only time the rise animation */
