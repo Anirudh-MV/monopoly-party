@@ -75,6 +75,13 @@ const ask = (sock, ev, data) => new Promise((res) => sock.emit(ev, data, res))
     const page = await fetch(`${BASE}${path}`).catch(() => null)
     const html = page ? await page.text().catch(() => '') : ''
     done(`${path} serves its page + bundle`, page != null && page.status === 200 && html.includes(needle), page ? `status ${page.status}` : 'no response')
+    // the page's bundle REFERENCE must resolve — a dangling hash name is
+    // exactly the failure the droplet caught (the build's shared-hash bug)
+    const ref = (html.match(new RegExp(`${needle === '/host-' ? '/host' : '/controller'}-[0-9a-f]{10}\\.js`)) || [])[0]
+    if (ref) {
+      const bundle = await fetch(`${BASE}${ref}`).catch(() => null)
+      done(`${path}'s bundle reference resolves (${ref})`, bundle != null && bundle.status === 200)
+    }
   }
   const cfg = await fetch(`${BASE}/api/config`).then((r) => r.json()).catch(() => null)
   done('/api/config answers', cfg != null && 'turnstileSitekey' in cfg)

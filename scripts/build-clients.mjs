@@ -53,7 +53,12 @@ const PLAIN_ENTRIES = [
 
 const HASHED_JS = ['host', 'controller', 'sim']
 const HASHED_CSS = ['host', 'controller', 'sim', 'deed']
-const currentHashes = {}
+// SEPARATE maps: the same bare name hashes differently per extension —
+// a shared map made the CSS loop overwrite the JS hash, the HTML then
+// referenced a nonexistent host-<csshash>.js, and the sweep deleted the
+// real hashed bundles. Caught live on the droplet (404 on the bundle).
+const jsHashes = {}
+const cssHashes = {}
 
 const sha10 = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 10)
 
@@ -73,8 +78,8 @@ function emitHtml(names) {
 function cleanupStaleArtifacts() {
   // hashed artifacts are build outputs; keep exactly the current set
   const keep = new Set()
-  for (const name of HASHED_JS) keep.add(`${name}-${currentHashes[name]}.js`)
-  for (const name of HASHED_CSS) keep.add(`${name}-${currentHashes[name]}.css`)
+  for (const name of HASHED_JS) keep.add(`${name}-${jsHashes[name]}.js`)
+  for (const name of HASHED_CSS) keep.add(`${name}-${cssHashes[name]}.css`)
   for (const f of readdirSync('public')) {
     const m = /^(host|controller|sim|deed)-[0-9a-f]{10}\.(js|css)$/.exec(f)
     if (m && !keep.has(f)) rmSync(`public/${f}`)
@@ -111,27 +116,27 @@ if (watch) {
   await Promise.all(PLAIN_ENTRIES.map((e) => build({ ...common, ...e })))
   for (const name of HASHED_JS) {
     const buf = readFileSync(`public/${name}.js`)
-    currentHashes[name] = sha10(buf)
-    writeFileSync(`public/${name}-${currentHashes[name]}.js`, buf)
-    writeFileSync(`public/${name}-${currentHashes[name]}.js.map`, readFileSync(`public/${name}.js.map`))
+    jsHashes[name] = sha10(buf)
+    writeFileSync(`public/${name}-${jsHashes[name]}.js`, buf)
+    writeFileSync(`public/${name}-${jsHashes[name]}.js.map`, readFileSync(`public/${name}.js.map`))
     rmSync(`public/${name}.js`)
     rmSync(`public/${name}.js.map`)
   }
   for (const name of HASHED_CSS) {
-    currentHashes[name] = sha10(readFileSync(`public/${name}.css`))
-    copyFileSync(`public/${name}.css`, `public/${name}-${currentHashes[name]}.css`)
+    cssHashes[name] = sha10(readFileSync(`public/${name}.css`))
+    copyFileSync(`public/${name}.css`, `public/${name}-${cssHashes[name]}.css`)
   }
   emitHtml({
-    HOST_JS: `/host-${currentHashes.host}.js`,
-    CONTROLLER_JS: `/controller-${currentHashes.controller}.js`,
-    SIM_JS: `/sim-${currentHashes.sim}.js`,
-    HOST_CSS: `/host-${currentHashes.host}.css`,
-    CONTROLLER_CSS: `/controller-${currentHashes.controller}.css`,
-    SIM_CSS: `/sim-${currentHashes.sim}.css`,
-    DEED_CSS: `/deed-${currentHashes.deed}.css`,
+    HOST_JS: `/host-${jsHashes.host}.js`,
+    CONTROLLER_JS: `/controller-${jsHashes.controller}.js`,
+    SIM_JS: `/sim-${jsHashes.sim}.js`,
+    HOST_CSS: `/host-${cssHashes.host}.css`,
+    CONTROLLER_CSS: `/controller-${cssHashes.controller}.css`,
+    SIM_CSS: `/sim-${cssHashes.sim}.css`,
+    DEED_CSS: `/deed-${cssHashes.deed}.css`,
   })
   cleanupStaleArtifacts()
   console.log(
-    format('[clients] built host-%s + controller-%s (css %s), build id %s', currentHashes.host, currentHashes.controller, currentHashes.host, buildId),
+    format('[clients] built host-%s.js + controller-%s.js (css %s), build id %s', jsHashes.host, jsHashes.controller, cssHashes.host, buildId),
   )
 }
