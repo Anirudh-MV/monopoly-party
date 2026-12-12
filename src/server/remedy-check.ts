@@ -6,9 +6,14 @@
 
 import { createGame, type PlayerMeta } from '../shared/engine.js'
 import { blockingDecision } from '../shared/rules.js'
-import { auctionGraceActions, decisionFor, remedyActionsFor, validateSnapshot, type Room } from './rooms.js'
+import { auctionGraceActions, decisionFor, remedyActionsFor } from './clock.js'
+import { validateSnapshot } from './persist.js'
+import type { Room } from './core.js'
 import { validRoundsCap } from '../shared/validate.js'
 import type { DebtState, GameState } from '../shared/types.js'
+// (Direct module imports, NOT the rooms.ts barrel: the barrel re-exports
+// the Node adapter, and this suite must stay loadable inside a Durable
+// Object test pool where node: is off.)
 
 const METAS: PlayerMeta[] = [
   { id: 'p0', name: 'Asha', color: '#000', token: 'a' },

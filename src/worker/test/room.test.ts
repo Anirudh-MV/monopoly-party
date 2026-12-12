@@ -1,0 +1,330 @@
+// ── The RoomDO test program (runs INSIDE workerd, against the real
+// wrangler.jsonc bindings) ──
+// The council's Phase 3 exit checks, driven deterministically: full
+// room lifecycle over real WS upgrades through the DO stub, the alarm's
+// three duties (decision fuse, auction grace, expiry wipe), the
+// cross-DO reset handoff, the unknown-code minimal path, and the F9
+// rule — a storage failure stops WRITES, never play.
+//
+// Run: npm run docheck
+
+/// <reference types="@cloudflare/vitest-plugin/types" />
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
+import { env } from 'cloudflare:workers'
+import { expect, test } from 'vitest'
+import type { Env } from '../env.js'
+import type { RoomDO } from '../room.js'
+
+const ENV = env as unknown as Env
+
+interface Frame {
+  t?: string
+  id?: number
+  res?: { ok?: boolean; error?: string; code?: string; playerId?: string; token?: string; hostToken?: string }
+  ev?: string
+  data?: Record<string, unknown>
+}
+
+let seq = 0
+
+// A tiny envelope client over a hibernatable socket the DO accepted.
+class TestSock {
+  closed: number | null = null
+  private queue: Frame[] = []
+  private waiters: Array<(f: Frame) => void> = []
+
+  constructor(readonly ws: WebSocket) {
+    ws.addEventListener('message', (e) => {
+      const f = JSON.parse(String((e as MessageEvent).data)) as Frame
+      const w = this.waiters.shift()
+      if (w) w(f)
+      else this.queue.push(f)
+    })
+    ws.addEventListener('close', (e) => {
+      this.closed = (e as CloseEvent).code
+    })
+  }
+
+  send(ev: string, data: Record<string, unknown> = {}): Promise<Frame['res']> {
+    const id = ++seq
+    const p = this.waitFor((f) => f.t === 'ack' && f.id === id)
+    this.ws.send(JSON.stringify({ t: 'req', id, ev, data }))
+    return p.then((f) => f.res)
+  }
+
+  next(ev: string): Promise<Record<string, unknown>> {
+    return this.waitFor((f) => f.t === 'ev' && f.ev === ev).then((f) => (f.data ?? {}) as Record<string, unknown>)
+  }
+
+  private waitFor(match: (f: Frame) => boolean): Promise<Frame> {
+    const i = this.queue.findIndex(match)
+    if (i >= 0) return Promise.resolve(this.queue.splice(i, 1)[0])
+    return new Promise((resolve) => {
+      const step = (f: Frame): void => {
+        if (match(f)) resolve(f)
+        else {
+          this.queue.unshift(f)
+          this.waiters.push(step)
+        }
+      }
+      this.waiters.push(step)
+    })
+  }
+}
+
+async function mintRoom(): Promise<{ code: string; hostToken: string }> {
+  const codes = ENV.CODES.get(ENV.CODES.idFromName('codes'))
+  const minted = (await (await codes.fetch('https://codes/mint', { method: 'POST' })).json()) as { ok: boolean; code: string }
+  expect(minted.ok).toBe(true)
+  const stub = ENV.ROOMS.get(ENV.ROOMS.idFromName(minted.code))
+  const init = (await (await stub.fetch('https://room/init', { method: 'POST', body: JSON.stringify({ code: minted.code }) })).json()) as {
+    ok: boolean
+    hostToken: string
+  }
+  expect(init.ok).toBe(true)
+  return { code: minted.code, hostToken: init.hostToken }
+}
+
+async function dial(code: string): Promise<TestSock> {
+  const stub = ENV.ROOMS.get(ENV.ROOMS.idFromName(code))
+  const res = await stub.fetch(`https://do/ws/${code}?p=1`, { headers: { Upgrade: 'websocket' } })
+  expect(res.status).toBe(101)
+  const ws = res.webSocket as WebSocket
+  ws.accept() // the proxied upgrade's client end needs accepting
+  return new TestSock(ws)
+}
+
+const stubOf = (code: string) => ENV.ROOMS.get(ENV.ROOMS.idFromName(code))
+
+// ── the full lifecycle: TV claims, phones join, a real game plays ──
+test('room lifecycle end to end through the DO', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  const hj = await tv.send('room:hostJoin', { code, hostToken })
+  expect(hj?.ok).toBe(true)
+
+  const p1 = await dial(code)
+  const p2 = await dial(code)
+  const j1 = await p1.send('room:join', { code, name: 'Ana', piece: 'A' })
+  const j2 = await p2.send('room:join', { code, name: 'Bo', piece: 'B' })
+  expect(j1?.ok && j2?.ok).toBe(true)
+
+  const started = await tv.send('game:start')
+  expect(started?.ok).toBe(true)
+
+  // the current player rolls for real
+  const view = (await tv.next('view')) as { currentPlayerId?: string }
+  const roller = view.currentPlayerId === j1?.playerId ? p1 : p2
+  const roll = await roller.send('game:action', { type: 'roll' })
+  expect(roll?.ok).toBe(true)
+
+  // rejoin after a drop restores the seat
+  const token = j1?.token ?? ''
+  p1.ws.close()
+  const back = await dial(code)
+  const rj = await back.send('room:rejoin', { token })
+  expect(rj?.ok).toBe(true)
+  expect(rj?.playerId).toBe(j1?.playerId)
+})
+
+// ── the unknown-code minimal path: one read, zero writes, close 4404 ──
+test('unknown code closes 4404 with nothing written', async () => {
+  const junk = 'Q' + Math.random().toString(36).slice(2, 6).toUpperCase()
+  const sock = await dial(junk)
+  const closed = await new Promise((resolve) => {
+    const t = setTimeout(() => resolve('timeout'), 5000)
+    sock.ws.addEventListener('close', () => {
+      clearTimeout(t)
+      resolve(sock.closed)
+    })
+  })
+  expect(closed).toBe(4404)
+  const row = await runInDurableObject(stubOf(junk), (_instance, state) => state.storage.get('room'))
+  expect(row).toBeUndefined()
+})
+
+// ── the decision fuse: the alarm plays the auto-roll ──
+test('the alarm fires the deadline and the auto-action commits', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  await tv.send('room:hostJoin', { code, hostToken })
+  const p1 = await dial(code)
+  const p2 = await dial(code)
+  await p1.send('room:join', { code, name: 'Ana', piece: 'A' })
+  await p2.send('room:join', { code, name: 'Bo', piece: 'B' })
+  await tv.send('game:start')
+
+  const before = await runInDurableObject(stubOf(code), (instance) => {
+    const room = (instance as unknown as RoomDO & { room: { state: { deadline: number | null } | null } | null }).room
+    return room?.state?.deadline ?? null
+  })
+  expect(before).not.toBeNull()
+
+  // move the deadline into the past on the LIVE object (the platform's
+  // alarm runner calls alarm() on the live instance), then fire it
+  await runInDurableObject(stubOf(code), (instance) => {
+    const room = (instance as unknown as RoomDO & { room: { state: { deadline: number } | null } | null }).room
+    if (room?.state) room.state.deadline -= 400_000
+  })
+  await runDurableObjectAlarm(stubOf(code))
+
+  const after = await runInDurableObject(stubOf(code), (instance) => {
+    const room = (instance as unknown as RoomDO & { room: { state: { dice: number[] | null } | null } | null }).room
+    return room?.state?.dice ?? null
+  })
+  expect(after).not.toBeNull()
+})
+
+// ── the auction grace fuse: the alarm passes a long-gone seat ──
+test('the alarm passes a gone seat mid-auction', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  await tv.send('room:hostJoin', { code, hostToken })
+  const p1 = await dial(code)
+  const p2 = await dial(code)
+  const j1 = await p1.send('room:join', { code, name: 'Ana', piece: 'A' })
+  const j2 = await p2.send('room:join', { code, name: 'Bo', piece: 'B' })
+  await tv.send('game:start')
+
+  // shape the auction + a long-gone seat ON THE LIVE OBJECT (the alarm
+  // runner calls alarm() on the live instance), then fire it
+  const gone = j1?.playerId ?? 'p1'
+  await runInDurableObject(stubOf(code), (instance) => {
+    const room = (instance as unknown as RoomDO & {
+      room: {
+        graceKey: string | null
+        state: {
+          phase: string
+          auction: { space: number; bid: number; bidder: string | null; passed: string[] }
+        } | null
+        players: Array<{ meta: { id: string }; socketId: string | null; disconnectedAt: number | null }>
+      } | null
+    }).room
+    if (!room?.state) return
+    room.state.phase = 'AUCTION'
+    room.state.auction = { space: 6, bid: 40, bidder: j2?.playerId ?? 'p2', passed: [] }
+    const seat = room.players.find((p) => p.meta.id === gone)
+    if (seat) {
+      seat.socketId = null
+      seat.disconnectedAt = Date.now() - 20_000
+    }
+    room.graceKey = `aucgrace:6:${gone}:${Date.now() - 1000}`
+  })
+  await runDurableObjectAlarm(stubOf(code))
+
+  const passed = await runInDurableObject(stubOf(code), (instance) => {
+    type RoomView = {
+      room: {
+        graceKey: string | null
+        state: {
+          phase: string
+          auction: { passed: string[] } | null
+        } | null
+      } | null
+    }
+    const room = (instance as unknown as RoomDO & RoomView).room
+    return {
+      graceKey: room?.graceKey ?? null,
+      phase: room?.state?.phase ?? null,
+      auction: room?.state?.auction ?? null,
+      passed: room?.state?.auction?.passed ?? [],
+    }
+  })
+  expect(passed.graceKey).toBeNull()
+  // The pass committed — in this two-player shape the only non-bidder
+  // passing CLOSES the auction instantly (the hammer falls, the
+  // bidder wins the space); either way the room left the auction wait
+  // on the gone seat's behalf.
+  expect(passed.auction === null || passed.passed.includes(gone) || passed.phase !== 'AUCTION').toBe(true)
+})
+
+// ── expiry: the alarm closes an idle room and releases its code ──
+test('an idle room expires, wipes its storage, releases its code', async () => {
+  const { code } = await mintRoom()
+  // no sockets ever attached: the alarm carries the expiry target
+
+  await runInDurableObject(stubOf(code), (instance) => {
+    const room = (instance as unknown as RoomDO & { room: { lastActive: number } | null }).room
+    if (room) room.lastActive = Date.now() - 4 * 60 * 60 * 1000
+  })
+  await runDurableObjectAlarm(stubOf(code))
+
+  const row = await runInDurableObject(stubOf(code), (_instance, state) => state.storage.get('room'))
+  expect(row).toBeUndefined()
+  const codes = ENV.CODES.get(ENV.CODES.idFromName('codes'))
+  const has = (await (await codes.fetch(`https://codes/has?code=${code}`)).json()) as { live: boolean }
+  expect(has.live).toBe(false)
+})
+
+// ── the reset: a cross-DO handoff with the F10 ordering ──
+test('reset hands off to a fresh DO and wipes the old one', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  await tv.send('room:hostJoin', { code, hostToken })
+  const watcher = await dial(code)
+  await watcher.send('room:watch', { code })
+  const phone = await dial(code)
+  await phone.send('room:join', { code, name: 'Cy', piece: 'C' })
+
+  const movedP = watcher.next('room:moved')
+  const closedP = phone.next('room:closed')
+  const reset = await tv.send('room:reset')
+  expect(reset?.ok).toBe(true)
+  expect(typeof reset?.code).toBe('string')
+  expect(reset?.code).not.toBe(code)
+
+  const moved = await movedP
+  expect(moved.code).toBe(reset?.code)
+  expect(typeof moved.hostToken).toBe('string')
+  const closedEvent = await closedP
+  expect(closedEvent.code).toBe(reset?.code)
+
+  // the old DO is wiped; the new code is live in the registry
+  const oldRow = await runInDurableObject(stubOf(code), (_instance, state) => state.storage.get('room'))
+  expect(oldRow).toBeUndefined()
+  const codes = ENV.CODES.get(ENV.CODES.idFromName('codes'))
+  const hasOld = (await (await codes.fetch(`https://codes/has?code=${code}`)).json()) as { live: boolean }
+  const hasNew = (await (await codes.fetch(`https://codes/has?code=${reset?.code}`)).json()) as { live: boolean }
+  expect(hasOld.live).toBe(false)
+  expect(hasNew.live).toBe(true)
+
+  // the fresh DO is a real room: the TV's new token claims it
+  const tv2 = await dial(String(reset?.code))
+  const hj = await tv2.send('room:hostJoin', { code: String(reset?.code), hostToken: String(moved.hostToken) })
+  expect(hj?.ok).toBe(true)
+})
+
+// ── F9: a storage failure stops WRITES, never play ──
+test('a quota-exhausted room keeps playing and broadcasts room:limited', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  await tv.send('room:hostJoin', { code, hostToken })
+  const p1 = await dial(code)
+  const p2 = await dial(code)
+  const j1 = await p1.send('room:join', { code, name: 'Ana', piece: 'A' })
+  await p2.send('room:join', { code, name: 'Bo', piece: 'B' })
+  await tv.send('game:start')
+
+  // break the storage writes (the quota-exhaustion equivalent)
+  await runInDurableObject(stubOf(code), (_instance, state) => {
+    const s = state as unknown as { storage: { put: () => Promise<unknown> } }
+    s.storage.put = () => Promise.reject(new Error('quota exhausted (simulated)'))
+  })
+
+  const limitedP = p1.next('room:limited')
+  const view = (await tv.next('view')) as { currentPlayerId?: string }
+  const roller = view.currentPlayerId === j1?.playerId ? p1 : p2
+  const roll = await roller.send('game:action', { type: 'roll' })
+  expect(roll?.ok).toBe(true)
+
+  const limited = await limitedP
+  expect(limited.limited).toBe(true)
+
+  // the roll still landed: the state moved in memory (F9 — play never
+  // stops for the biller)
+  const after = await runInDurableObject(stubOf(code), (instance) => {
+    const room = (instance as unknown as RoomDO & { room: { state: { dice: number[] | null } | null } | null }).room
+    return room?.state?.dice ?? null
+  })
+  expect(after).not.toBeNull()
+})

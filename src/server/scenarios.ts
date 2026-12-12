@@ -13,12 +13,17 @@ import {
   type PlayerMeta,
   type Result,
 } from '../shared/engine.js'
-import { auctionGraceActions, commit, debtAutoActions, decisionFor, forfeitSeat, validateSnapshot, type Room } from './rooms.js'
+import { auctionGraceActions, commit, debtAutoActions, decisionFor, forfeitSeat } from './clock.js'
+import { validateSnapshot } from './persist.js'
+import type { Room } from './core.js'
 import { allowedActions, blockingDecision, debtBlurb, finalWorth, netWorth, rentFor, rentPreview, roundOf } from '../shared/rules.js'
 import { hostView } from '../shared/views.js'
 import { ALL_CARDS, cardById } from '../shared/cards.js'
 import { cardEffectLine, debtWhy } from '../shared/card-effect.js'
 import type { Action, DebtState, GameState, PlayerState, PropertyState } from '../shared/types.js'
+// (Direct module imports, NOT the rooms.ts barrel: the barrel re-exports
+// the Node adapter, and this suite must stay loadable inside a Durable
+// Object test pool where node: is off.)
 
 const NAMES = ['Asha', 'Ben', 'Cho', 'Dara']
 const TOKENS = ['🎩', '🚗', '🐕', '🚢']

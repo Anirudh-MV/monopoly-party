@@ -251,6 +251,10 @@ export class RoomDO extends DurableObject<Env> {
         disconnectedAt: r.players.map((p) => p.disconnectedAt ?? null),
       }
       await this.ctx.storage.put('room', row)
+      // every successful write re-derives the alarm: the expiry target
+      // moves with lastActive, and a freshly-initialized room arms its
+      // first alarm right here (the empty-lobby 10-minute fuse).
+      this.rearm()
       if (this.limited) {
         // writes recovered (quota reset) — tell the room it's back
         this.limited = false
