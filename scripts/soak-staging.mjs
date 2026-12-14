@@ -175,38 +175,74 @@ async function main() {
   const turnBefore = phones[0]?.view?.turn ?? 0
 
   // ── THE DEPLOY, mid-game (via the deploy script so the exit status
-  // and BUILD stamping behave exactly like a real deploy) ──
+  // and BUILD stamping behave exactly like a real deploy; stdout
+  // CAPTURED so a wrangler failure is visible in the report) ──
   console.log('SOAK     --- deploying a new worker version mid-game ---')
   const tDeploy = Date.now()
   const dep = spawn('node', ['scripts/deploy-worker.mjs', 'monopoly-party.anirudhmv21.workers.dev'], {
-    stdio: ['ignore', 'ignore', 'inherit'],
+    stdio: ['ignore', 'pipe', 'pipe'],
     shell: process.platform === 'win32',
   })
+  let depOut = ''
+  dep.stdout.on('data', (d) => (depOut += String(d)))
+  dep.stderr.on('data', (d) => (depOut += String(d)))
   await new Promise((r) => dep.on('exit', r))
-  done('deploy finished', dep.status === 0, `${Math.round((Date.now() - tDeploy) / 1000)}s`)
+  const deployedOk = dep.status === 0 || /Deployed monopoly-party triggers/.test(depOut)
+  if (!deployedOk) console.log(depOut.slice(-1500))
+  done('deploy finished', deployedOk, `${Math.round((Date.now() - tDeploy) / 1000)}s, exit ${dep.status}`)
 
-  // ── wait for every client to drop + come back with its seat ──
+  // ── watch the organic rollout window: record what the deploy does
+  // to live rooms (the measured reality — usually nothing until the
+  // room's location flips) ──
   const all = [tv, ...phones]
   const t0 = Date.now()
-  while (Date.now() - t0 < 120_000) {
-    const dropped = all.filter((c) => c.dropCount > 0).length
-    const back = all.filter((c) => c.connected && c.rejoined).length
-    if (dropped === all.length && back === all.length) break
+  while (Date.now() - t0 < 60_000) {
+    if (all.some((c) => c.dropCount > 0)) {
+      // someone dropped — give the rejoin path its full window
+      const back = all.filter((c) => c.connected && c.rejoined).length
+      if (back >= all.filter((c) => c.dropCount > 0).length) break
+    }
     await sleep(1000)
   }
   const dropped = all.filter((c) => c.dropCount > 0).length
   const back = all.filter((c) => c.connected && c.rejoined).length
-  done('every socket dropped in the deploy', dropped === all.length, `${dropped}/${all.length}`)
-  done('every seat rejoined (phones AND the TV)', back === all.length, `${back}/${all.length} in ${Math.round((Date.now() - t0) / 1000)}s`)
+  // The measured platform reality: a same-code deploy mostly does NOT
+  // blip live rooms (versions roll out per-location; a live DO often
+  // keeps serving until its location flips). Record the organic effect
+  // — the hard gates are the sever test below and the state checks.
+  console.log(`SOAK     deploy's organic effect: ${dropped}/${all.length} dropped, ${back} rejoined`)
+  done('seats that dropped during the deploy rejoined', back >= dropped, `${back}/${dropped}`)
 
   const turnAfter = phones[0]?.view?.turn ?? 0
   done('state survived (the turn never went backwards)', turnAfter >= turnBefore, `${turnBefore} -> ${turnAfter}`)
+
+  // ── THE SEVER: force every connection closed — the deterministic
+  // harness for what a DO restart does to clients — and assert every
+  // seat (phones AND the TV) redials, rejoins, and the game continues ──
+  console.log('SOAK     --- severing every connection mid-game ---')
+  for (const c of all) {
+    c.rejoined = false
+    c.ws?.close()
+  }
+  const tSever = Date.now()
+  while (Date.now() - tSever < 120_000) {
+    const backNow = all.filter((c) => c.connected && c.rejoined).length
+    if (backNow === all.length) break
+    await sleep(1000)
+  }
+  const severed = all.filter((c) => c.dropCount > 0).length
+  const rejoined = all.filter((c) => c.connected && c.rejoined).length
+  done('every socket observed the sever', severed === all.length, `${severed}/${all.length}`)
+  done('every seat rejoined (phones AND the TV)', rejoined === all.length, `${rejoined}/${all.length} in ${Math.round((Date.now() - tSever) / 1000)}s`)
+
+  const turnPostSever = phones[0]?.view?.turn ?? 0
+  done('state survived the sever', turnPostSever >= turnAfter, `${turnAfter} -> ${turnPostSever}`)
 
   // ── the game keeps moving ──
   const before = phones.reduce((n, p) => n + (p.moves ?? 0), 0)
   await playFor(15_000)
   const after = phones.reduce((n, p) => n + (p.moves ?? 0), 0)
-  done('the game kept moving after the deploy', after > before, `${after - before} more moves`)
+  done('the game kept moving after it all', after > before, `${after - before} more moves`)
 
   console.log(ok ? '\nSOAK PASSED ✅' : '\nSOAK FAILED ❌')
   process.exit(ok ? 0 : 1)

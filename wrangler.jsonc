@@ -40,5 +40,14 @@
     "PROTOCOL_MAX": "1",
     "BUILD": "dev"
   },
+  // The production hostnames (custom domains — CF manages the DNS +
+  // certificate on the existing anirudhmv.in zone). Staging deploys
+  // without these flags keep serving on workers.dev; the cutover
+  // deploy ships them. party-ws serves only the WS gateway (the
+  // Origin allowlist admits both), pages on party.
+  "routes": [
+    { "pattern": "party.anirudhmv.in", "custom_domain": true },
+    { "pattern": "party-ws.anirudhmv.in", "custom_domain": true }
+  ],
   "observability": { "enabled": true }
 }
