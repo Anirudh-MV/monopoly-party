@@ -334,3 +334,64 @@ archive `/var/lib/monopoly-party` as a tarball first):**
    ≤ ~4k; otherwise audit §5.3 before decommission.
 10. DNS on both hostnames verified on CF only.
 
+## 10. The multi-game platform (the next architecture round)
+
+**[user-directed]** The worker becomes a PARTY PLATFORM: many games behind
+one gateway, one codes registry, one WS host — monopoly is the first
+tenant, moved off the root path so the root becomes the game browser.
+
+### 10.1 The shape
+
+```
+ party.anirudhmv.in/            → the game browser (a landing of game
+                                   cards + a "have a code?" input)
+ party.anirudhmv.in/monopoly    → the monopoly TV (host.html today)
+ party.anirudhmv.in/monopoly/join → the monopoly controller (the phone)
+ party.anirudhmv.in/join?code=X  → THE AGNOSTIC JOIN: server-side lookup
+                                   of the code's game, a 302 to
+                                   /<game>/join?code=X. No page, no flash.
+ party-ws.anirudhmv.in/ws/CODE   → the gateway resolves the code's game
+                                   via CodesDO, then routes to that
+                                   game's DO class.
+```
+
+- **One worker, per-game DO classes.** The shared platform is the
+  gateway + CodesDO + the client transport (BoundSocket/Link/boot
+  config) + the envelope; each game is its own DO class + engine
+  registered in the same wrangler config. A second game adds a class,
+  a binding, and a browser card — no platform surgery.
+- **The codes registry is the platform's spine.** CodesDO mints with a
+  `game` field (default `monopoly` — back-compat), answers
+  `GET /lookup?code=` → the game (or 404), and releases on expiry as
+  today. The code space stays shared and game-blind (7.9M codes serve
+  every tenant; collisions across games are handled by the same INSERT
+  OR IGNORE).
+- **Joins stay agnostic everywhere.** The TV's QR already points at
+  `/join?code=X` — it keeps working untouched: the 302 lands on the
+  right game's controller with the code prefilled. The phone's stored
+  session (token + code) dials `/ws/CODE`; the gateway resolves the
+  game, so rejoin works from any tenant.
+- **The WS handshake gains one lookup.** The gateway asks CodesDO for
+  the code's game before forwarding the upgrade (+1 DO request per
+  handshake — negligible against the connect-once-per-room pattern).
+  Unknown codes close 4404 as today, now at the gateway.
+
+### 10.2 The browser page
+
+`public/browser.html` — the landing visual language (the existing
+`.landing` styles), one card per game. Monopoly's card: logo, name,
+"2-8 players, phones are controllers", → /monopoly. Below the cards,
+the "have a code?" input → `/join?code=X` (the same agnostic path the
+QRs use). The games list is hardcoded for one tenant; the extension
+point (serving the list from /api/config) is deliberately deferred
+until a second game exists.
+
+### 10.3 Back-compat notes
+
+- The TV bookmark `/?room=CODE` breaks (the root is now the browser);
+  the TV's stored host tokens (`mp-host-CODE`) are path-agnostic and
+  keep working — a re-bookmark at /monopoly?room=CODE is the only
+  migration cost, noted on the browser page if it detects ?room=.
+- Node parity: the express host mirrors the same path map + the /join
+  302, so both hosts stay identical until decommission.
+- The sim page moves under the tenant: /monopoly/simulate.
