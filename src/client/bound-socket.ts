@@ -19,8 +19,19 @@ export const NO_ROOM_CLOSE = 4404 // the DO's unknown-code close
 export const PROTOCOL = '1' // the envelope generation this bundle speaks
 
 // Where a room's endpoint lives (the DO host binds the URL to the room;
-// the Node host accepts the same shape and ignores the path code).
-export const wsUrl = (code: string): string => `${location.origin.replace(/^http/, 'ws')}/ws/${code}?p=${PROTOCOL}`
+// the Node host accepts the same shape and ignores the path code). When
+// the deployment advertises a dedicated WS host (/api/config's wsHost),
+// the clients set it here before their first dial.
+let wsHostOverride: string | null = null
+
+export function setWsHost(host: string | null): void {
+  wsHostOverride = host && /^[a-z0-9.-]+$/i.test(host) ? host : null
+}
+
+export function wsUrl(code: string): string {
+  const base = wsHostOverride ? `wss://${wsHostOverride}` : location.origin.replace(/^http/, 'ws')
+  return `${base}/ws/${code}?p=${PROTOCOL}`
+}
 
 // The browser transport (the DOM WebSocket's on* handler types are
 // structurally incompatible with any clean socket interface — one

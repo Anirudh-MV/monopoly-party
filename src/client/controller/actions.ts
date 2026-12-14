@@ -12,6 +12,7 @@ import { BOARD } from '../../shared/board.js'
 import { TOKENS, stripEmoji } from '../../shared/tokens.js'
 import { COLORS } from '../../shared/colors.js'
 import { CODE_RE } from '../../shared/codes.js'
+import { bootReady } from '../boot-config.js'
 import { unmortgageCost } from '../../shared/rules.js'
 import type { Action, PlayerView, TradeSide } from '../../shared/types.js'
 import {
@@ -142,9 +143,12 @@ export function onActionClick(ev: MouseEvent): void {
     case 'join': {
       const code = getJoinCode()
       // dial the room's endpoint first (the URL is the room on the DO
-      // host; ignored on Node), then join over the fresh connection
-      socket.connectTo(code, () => {
-        socket.emit('room:join', { code, name: getJoinName(), piece: getJoinPiece(), color: getJoinColor() }, (res: JoinAck) => {
+      // host; ignored on Node), then join over the fresh connection.
+      // bootReady resolves instantly after the first fetch — it only
+      // gates WHERE to dial, never the tap itself.
+      void bootReady.then(() => {
+        socket.connectTo(code, () => {
+          socket.emit('room:join', { code, name: getJoinName(), piece: getJoinPiece(), color: getJoinColor() }, (res: JoinAck) => {
           if (!res.ok) {
             // a taken model or colour gets crossed out in the grid, not just a toast
             const m = /(\S+) is already taken/.exec(res.error ?? '')
@@ -164,6 +168,7 @@ export function onActionClick(ev: MouseEvent): void {
           // dial the right room's endpoint
           setMyCode(res.code ?? code)
           setMyName(getJoinName())
+          })
         })
       })
       break

@@ -166,7 +166,7 @@ app.post('/api/rooms', (_q, res) => {
 // Node party gate is the door here).
 app.get('/api/config', (_q, res) => {
   res.set('Cache-Control', 'no-store')
-  res.json({ turnstileSitekey: null })
+  res.json({ turnstileSitekey: null, wsHost: null })
 })
 app.use(express.static(pub))
 app.get('/', (_q, res) => res.sendFile(path.join(pub, 'host.html')))

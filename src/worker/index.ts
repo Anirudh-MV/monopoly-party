@@ -40,9 +40,13 @@ export default {
     const url = new URL(req.url)
 
     // ── The client's boot config: the Turnstile sitekey when the
-    // challenge is armed (null on ungated staging). ──
+    // challenge is armed (null on ungated staging), and the dedicated WS
+    // host when one is configured (null = dial same-origin). ──
     if (url.pathname === '/api/config') {
-      return Response.json({ turnstileSitekey: env.TURNSTILE_SITE || null }, { headers: { 'Cache-Control': 'no-store' } })
+      return Response.json(
+        { turnstileSitekey: env.TURNSTILE_SITE || null, wsHost: env.WS_HOST || null },
+        { headers: { 'Cache-Control': 'no-store' } },
+      )
     }
 
     // ── Room creation (the room:create successor) ──

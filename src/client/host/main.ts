@@ -18,6 +18,7 @@ import { Board3D } from './board3d.js'
 import { announce, bruh, doublesStreak, heeHee, setVoiceEnabled, unlockAudio, voiceEnabled } from './voice.js'
 import { BoundSocket, makeBrowserSocket, wsUrl } from '../bound-socket.js'
 import { startUpdater } from '../version-check.js'
+import { bootReady } from '../boot-config.js'
 
 interface HostAck {
   ok: boolean
@@ -327,14 +328,15 @@ function emitWatch(code: string, onFail?: () => void): void {
 }
 
 // ── The boot attach: a room in the URL, a stored mirror, or the
-// deliberate start screen for a fresh visit ──
-{
+// deliberate start screen for a fresh visit — after the boot config
+// knows where to dial ──
+void bootReady.then(() => {
   const urlCode = roomCodeFromUrl()
   if (urlCode) dialAttach(urlCode)
   else if (watcherCode && CODE_RE.test(watcherCode)) dialAttach(watcherCode)
   // else: fresh visit — the landing's Start a party button is the door
   // (no auto-mint; the public host's creation is a deliberate act)
-}
+})
 
 socket.on('lobby', (l: LobbyInfo) => {
   lobby = l

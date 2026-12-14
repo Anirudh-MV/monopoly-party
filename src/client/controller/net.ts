@@ -10,6 +10,7 @@
 // events carry the codes as they always have. One client, both hosts.
 
 import { BoundSocket, makeBrowserSocket, wsUrl } from '../bound-socket.js'
+import { bootReady } from '../boot-config.js'
 import { startUpdater } from '../version-check.js'
 import type { Action } from '../../shared/types.js'
 import { getMyCode, getMyPlayerId, getMyToken, setMyCode, setMyPlayerId, setMyToken, setRejoinPending } from './state.js'
@@ -82,11 +83,12 @@ function rejoinNow(): void {
 }
 
 // A stored session dials its room on load (the update pill + render
-// reactions replay onto the connection automatically).
+// reactions replay onto the connection automatically) — after the boot
+// config knows where to dial.
 {
   const token = getMyToken()
   const code = getMyCode()
-  if (token && code) socket.connectTo(code, () => rejoinNow())
+  if (token && code) void bootReady.then(() => socket.connectTo(code, () => rejoinNow()))
 }
 
 // A dead socket silently queues emits forever — every player-initiated

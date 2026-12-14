@@ -35,6 +35,7 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RoomDO", "CodesDO"] }],
   "vars": {
     "PAGE_HOST": "party.anirudhmv.in",
+    "WS_HOST": "party-ws.anirudhmv.in",
     "TURNSTILE_SITE": "",
     "PROTOCOL_MIN": "1",
     "PROTOCOL_MAX": "1",

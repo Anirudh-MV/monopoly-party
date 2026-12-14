@@ -7,13 +7,19 @@
 import { WebSocket } from 'ws'
 
 const BASE = process.argv[2] ?? 'https://monopoly-party.anirudhmv21.workers.dev'
-const WS = BASE.replace(/^http/, 'ws')
 let ok = true
 const done = (label, good, extra = '') => {
   console.log(`${good ? 'STAGE OK ' : 'STAGE FAIL'} ${label}${extra ? ` (${extra})` : ''}`)
   if (!good) ok = false
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// The boot config: where production clients dial (the dedicated WS host
+// when advertised; same-origin otherwise) — the smoke drives the REAL
+// client flow.
+const cfg = await fetch(`${BASE}/api/config`).then((r) => r.json()).catch(() => ({}))
+const WS = cfg.wsHost ? `wss://${cfg.wsHost}` : BASE.replace(/^http/, 'ws')
+done('/api/config answers', cfg != null && 'turnstileSitekey' in cfg, `ws ${cfg.wsHost ?? '(same-origin)'}`)
 
 // A minimal Link-shaped client over raw ws (the repo's Link needs TS
 // imports; this driver stays dependency-light).
@@ -83,8 +89,6 @@ const ask = (sock, ev, data) => new Promise((res) => sock.emit(ev, data, res))
       done(`${path}'s bundle reference resolves (${ref})`, bundle != null && bundle.status === 200)
     }
   }
-  const cfg = await fetch(`${BASE}/api/config`).then((r) => r.json()).catch(() => null)
-  done('/api/config answers', cfg != null && 'turnstileSitekey' in cfg)
 }
 
 // 2. create the room (mint + init)

@@ -16,6 +16,8 @@ export interface Env {
   TURNSTILE_SECRET: string
   /** The Turnstile sitekey (public; empty on staging). */
   TURNSTILE_SITE: string
+  /** The dedicated WS hostname (the clients dial it; empty = same-origin). */
+  WS_HOST: string
   /** Protocol generation window; outside it the WS closes 4426 (pill). */
   PROTOCOL_MIN: string
   PROTOCOL_MAX: string
