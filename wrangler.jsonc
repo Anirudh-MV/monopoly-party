@@ -22,7 +22,15 @@
     "bindings": [
       { "name": "ROOMS", "class_name": "RoomDO" },
       { "name": "CODES", "class_name": "CodesDO" }
-    ]
+    ],
+    // Deploy semantics (measured live in the Phase 4 soak): by default a
+    // same-code deploy does NOT restart running DOs — live rooms keep
+    // playing PINNED TO THE OLD CODE until they naturally evict, skewing
+    // old DO code against the new gateway. Immediate mode makes every
+    // deploy restart the DOs: sockets drop, every client auto-rejoins
+    // by token (the designed + soak-tested path), and no room ever runs
+    // old code. The trade: each deploy blips live games for ~2s.
+    "code_update_strategy": { "mode": "immediate" }
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RoomDO", "CodesDO"] }],
   "vars": {

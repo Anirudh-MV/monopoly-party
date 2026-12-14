@@ -9,7 +9,7 @@
 // Run: npm run docheck
 
 /// <reference types="@cloudflare/vitest-plugin/types" />
-import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { expect, test } from 'vitest'
 import type { Env } from '../env.js'
@@ -327,4 +327,103 @@ test('a quota-exhausted room keeps playing and broadcasts room:limited', async (
     return room?.state?.dice ?? null
   })
   expect(after).not.toBeNull()
+})
+
+// ── M1 (the verification review's MUST-FIX): the eviction-wake resume ──
+// The F2 failure the review found: restoreRoomFromSnapshot is the IMPORT
+// path — it nulls both fuse keys, and the validator rebuilds the state
+// with the deadline fields nulled. A hibernation wake ran through it and
+// lost the in-flight clock. This pin evicts the REAL DO mid-decision and
+// asserts the wake resumes: fuse keys, the live absolute deadline, and
+// the auto-play that fires at it.
+test('an eviction wake resumes the in-flight decision clock (F2)', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  await tv.send('room:hostJoin', { code, hostToken })
+  const p1 = await dial(code)
+  const p2 = await dial(code)
+  await p1.send('room:join', { code, name: 'Ana', piece: 'A' })
+  await p2.send('room:join', { code, name: 'Bo', piece: 'B' })
+  await tv.send('game:start')
+
+  // the in-flight decision: mid-game, the roll wait is clocked
+  const before = await runInDurableObject(stubOf(code), (instance) => {
+    const room = (instance as unknown as RoomDO & {
+      room: { timerKey: string | null; state: { deadline: number | null; turn: number } | null } | null
+    }).room
+    return { timerKey: room?.timerKey ?? null, deadline: room?.state?.deadline ?? null, turn: room?.state?.turn ?? 0 }
+  })
+  expect(before.timerKey).not.toBeNull()
+  expect(before.deadline).not.toBeNull()
+
+  // EVICT the object — the real hibernation-death (in-memory state gone;
+  // the constructor's restore is the only path back)
+  await evictDurableObject(stubOf(code))
+
+  // any access re-runs the constructor; the wake must resume from the
+  // row: the fuse key AND the live absolute deadline survive
+  const after = await runInDurableObject(stubOf(code), (instance) => {
+    const room = (instance as unknown as RoomDO & {
+      room: { timerKey: string | null; state: { deadline: number | null; turn: number } | null } | null
+    }).room
+    return { timerKey: room?.timerKey ?? null, deadline: room?.state?.deadline ?? null, turn: room?.state?.turn ?? 0 }
+  })
+  expect(after.timerKey).toBe(before.timerKey)
+  expect(after.deadline).toBe(before.deadline)
+  expect(after.turn).toBe(before.turn)
+
+  // and the resumed clock still plays: move the (surviving) deadline
+  // into the past, fire the alarm, the auto-roll commits
+  await runInDurableObject(stubOf(code), (instance) => {
+    const room = (instance as unknown as RoomDO & { room: { state: { deadline: number } | null } | null }).room
+    if (room?.state) room.state.deadline -= 400_000
+  })
+  await runDurableObjectAlarm(stubOf(code))
+  const dice = await runInDurableObject(stubOf(code), (instance) => {
+    const room = (instance as unknown as RoomDO & { room: { state: { dice: number[] | null } | null } | null }).room
+    return room?.state?.dice ?? null
+  })
+  expect(dice).not.toBeNull()
+})
+
+// ── god export/import round trip inside the DO (the exit list) ──
+test('god export/import round-trips through the DO', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  await tv.send('room:hostJoin', { code, hostToken })
+  const p1 = await dial(code)
+  const p2 = await dial(code)
+  await p1.send('room:join', { code, name: 'Ana', piece: 'A' })
+  await p2.send('room:join', { code, name: 'Bo', piece: 'B' })
+  const started = await tv.send('game:start')
+  expect(started?.ok).toBe(true)
+  const rolled = await p1.send('game:action', { type: 'roll' })
+  const rolled2 = await p2.send('game:action', { type: 'roll' })
+  expect(rolled?.ok || rolled2?.ok).toBe(true)
+
+  const exported = await tv.send('god:command', { cmd: 'export' })
+  expect((exported as { ok?: boolean; snapshot?: unknown })?.ok).toBe(true)
+  const snapshot = (exported as { snapshot?: { state?: { turn?: number } } }).snapshot
+  expect(snapshot?.state?.turn).toBeGreaterThan(0)
+
+  // import the same snapshot back: validated, applied, resumable
+  const imported = await tv.send('god:command', { cmd: 'import', json: snapshot })
+  expect((imported as { ok?: boolean })?.ok).toBe(true)
+  const after = await runInDurableObject(stubOf(code), (instance) => {
+    const room = (instance as unknown as RoomDO & { room: { state: { turn: number } | null } | null }).room
+    return room?.state?.turn ?? 0
+  })
+  expect(after).toBe(snapshot?.state?.turn)
+})
+
+// ── concurrent-mint uniqueness (§5.7): parallel mints never collide ──
+test('concurrent mints are all unique', async () => {
+  const codes = ENV.CODES.get(ENV.CODES.idFromName('codes'))
+  const mints = await Promise.all(
+    Array.from({ length: 24 }, () => codes.fetch('https://codes/mint', { method: 'POST', body: '{}' })),
+  )
+  const bodies = await Promise.all(mints.map((r) => r.json()))
+  expect(bodies.every((b) => (b as { ok?: boolean }).ok)).toBe(true)
+  const set = new Set(bodies.map((b) => (b as { code?: string }).code))
+  expect(set.size).toBe(bodies.length)
 })

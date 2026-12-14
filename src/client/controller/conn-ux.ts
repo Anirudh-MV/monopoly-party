@@ -39,6 +39,7 @@ function showLimited(limited: boolean): void {
     <div class="lb-copy">
       <b>The party's free hosting hit its daily cap — the table is resting, not gone.</b>
       <span>Your cash, deeds and seat are all safe. It picks up right where it left off at ${localResumeTime()}. Nothing to do for now.</span>
+      <span class="lb-hedge">If the room has closed by then, your host starts a fresh one and shares the new code.</span>
     </div>
     <button class="lb-close" aria-label="Dismiss">&times;</button>`
   el.querySelector('.lb-close')?.addEventListener('click', () => el.remove())

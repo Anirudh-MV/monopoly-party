@@ -22,14 +22,25 @@ export class CodesDO extends DurableObject<Env> {
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url)
     if (url.pathname === '/mint' && req.method === 'POST') {
-      // INSERT OR IGNORE + changes(): the atomic claim. 24^5 ≈ 7.9M
+      // The room's timer/cap preferences ride the mint (the reset
+      // handoff keeps them, matching the Node adapter's resetRoom).
+      const body = (await req.json().catch(() => null)) as { turnTimeoutMs?: unknown; roundsCap?: unknown } | null
+      const turnTimeoutMs =
+        typeof body?.turnTimeoutMs === 'number' && Number.isInteger(body.turnTimeoutMs)
+          ? Math.max(0, Math.min(3_600_000, body.turnTimeoutMs))
+          : undefined
+      const roundsCap =
+        typeof body?.roundsCap === 'number' && Number.isInteger(body.roundsCap)
+          ? Math.max(0, Math.min(999, body.roundsCap))
+          : undefined
+      // INSERT OR IGNORE + rowsWritten: the atomic claim. 24^5 ≈ 7.9M
       // codes — collisions are ~impossible at party scale; 5 tries is
       // belt-and-braces against a freak repeat.
       for (let i = 0; i < 5; i++) {
         let code = ''
         for (let j = 0; j < CODE_LEN; j++) code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]
         const res = this.ctx.storage.sql.exec('INSERT OR IGNORE INTO codes (code, at) VALUES (?, ?)', code, Date.now())
-        if (res.rowsWritten > 0) return Response.json({ ok: true, code })
+        if (res.rowsWritten > 0) return Response.json({ ok: true, code, turnTimeoutMs, roundsCap })
       }
       return Response.json({ ok: false, error: 'code space exhausted' }, { status: 503 })
     }

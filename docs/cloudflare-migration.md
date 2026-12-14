@@ -139,13 +139,21 @@ adapter speaks the same envelope so smoke/malformed run unchanged.
    MAX_GAME_LOG **[ruled — Game Designer F6]** with the trim atomic in the
    same flush as the append — an export taken mid-buffer must survive its own
    re-import), plus deadline fields. Snapshot *export* format stays `v:1`
-   with the log inline.
+   with the log inline. **[deviation, shipped]** the implementation stores
+   ONE row per commit (state + log + live fields together): SQLite-backed DO
+   billing counts rows, not bytes, so the log-split gains nothing — recorded
+   per workflow step 6; do not "fix" toward the split layout above.
 2. **Wake reads**: the constructor runs on every hibernation wake (~10 s
    idle, even mid-game). It loads the `room` row + the last 40 log rows —
    exactly what `hostView` slices (views.ts). Full log is read only for god
    export. **The constructor must stay ≤ ~2 ms CPU** (Phase 3 test gate).
    **[ruled — F2]** the restored fuse keys/`s.deadline` make the wake resume
    the in-flight clock instead of re-arming a fresh duration.
+   **[verified + fixed]** the restore path originally ran the wake through
+   the IMPORT semantics (which null the fuse keys and the live deadline)
+   - the acceptance review caught it and the fix re-applies the v:2 live
+   fields AFTER the import-shaped restore; pinned by the eviction test
+   (docheck: "an eviction wake resumes the in-flight decision clock").
 3. **Write discipline**: 1 state row per commit; log rows buffered in memory
    and flushed every 25 entries, when the alarm re-arms (pre-hibernate), and
    on room close; **alarm armed only when min(deadline, grace, expiry)
@@ -167,7 +175,9 @@ adapter speaks the same envelope so smoke/malformed run unchanged.
    empty-room predicate is exactly today's (no TV AND no seats AND no game);
    a lone waiting seat keeps the full 3 h (pinned by `clockcheck`). Known
    asymmetry vs Node: the TTL alarm runs on wall-clock even while hibernated,
-   where a droplet outage never aged a room out — accepted.
+   where a droplet outage never aged a room out — accepted. **[verified]**
+    the DO's skip is *any-socket-attached* (a lone phone pins the room too) —
+    strictly more permissive than the TV-only wording; accepted.
 6. **resetRoom is a cross-DO handoff** **[ruled — Game Designer F10]**: the
    new code names a *different* DO. Order: create/address the new DO before
    any ack or payload references it; migrate TVs, dissolve phone tokens,
@@ -323,3 +333,4 @@ archive `/var/lib/monopoly-party` as a tarball first):**
 9. Budget telemetry: SQLite rows-written delta for the verification game
    ≤ ~4k; otherwise audit §5.3 before decommission.
 10. DNS on both hostnames verified on CF only.
+

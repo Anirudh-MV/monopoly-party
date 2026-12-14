@@ -579,6 +579,7 @@ main { display: block; }
 .limited-banner .lb-copy { display: flex; flex-direction: column; gap: 4px; padding-right: 30px; }
 .limited-banner .lb-copy b { color: var(--money-bright); font-size: 15px; }
 .limited-banner .lb-copy span { color: var(--dim, #5b6478); font-size: 13px; line-height: 1.4; }
+.limited-banner .lb-copy .lb-hedge { font-size: 12px; opacity: 0.85; }
 .limited-banner .lb-close {
   position: absolute; top: 6px; right: 8px;
   background: none; border: none; color: var(--dim, #5b6478);

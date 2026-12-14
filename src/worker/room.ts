@@ -48,12 +48,18 @@ interface Att extends SocketData {
 // v:2 storage row — the v:1 export format plus the F2 live-timer
 // fields. hostSockets/seat socketIds are NOT persisted: they are
 // re-derived from the live socket attachments on every wake.
+// deadline/deadlineFor ride here too: the IMPORT path deliberately
+// drops a live deadline (persist.ts rebuilds the state with them
+// nulled — "imports are not hibernation wakes"), so the wake re-applies
+// them from the row AFTER the restore, never through it.
 interface RoomRowV2 extends RoomSnapshot {
   v: 2
   timerKey: string | null
   graceKey: string | null
   lastActive: number
   disconnectedAt: Array<number | null> // per seat, aligned with players
+  deadline: number | null
+  deadlineFor: string | null
 }
 
 const NO_ROOM_CLOSE = 4404 // unknown-code close: the client maps it to "No room with that code"
@@ -72,6 +78,11 @@ export class RoomDO extends DurableObject<Env> {
     // (WebSocketRequestResponsePair is an ambient workers global.)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
     void ctx.blockConcurrencyWhile(async () => {
+      // The stored alarm is the truth a wake resumes from — seed
+      // lastAlarmAt from it so the constructor's rearm doesn't rewrite
+      // an unchanged alarm (§5.3: setAlarm writes a row, arm only on
+      // real change).
+      this.lastAlarmAt = (await ctx.storage.getAlarm()) ?? null
       const row = (await ctx.storage.get<RoomRowV2>('room')) ?? null
       this.host = this.buildHost()
       if (row) await this.restoreRow(row)
@@ -84,11 +95,21 @@ export class RoomDO extends DurableObject<Env> {
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url)
     if (url.pathname === '/init' && req.method === 'POST') {
-      const body = (await req.json().catch(() => null)) as { code?: unknown } | null
+      const body = (await req.json().catch(() => null)) as { code?: unknown; turnTimeoutMs?: unknown; roundsCap?: unknown } | null
       const code = typeof body?.code === 'string' ? body.code.toUpperCase() : ''
       if (!CODE_RE.test(code)) return Response.json({ ok: false, error: 'Bad room code' }, { status: 400 })
       if (this.room) return Response.json({ ok: false, error: 'exists' }, { status: 409 })
-      this.room = { ...mintRoom(), code }
+      // The timer/cap preferences ride the init when the caller has
+      // them (the reset handoff); defaults otherwise (a fresh create).
+      const turnTimeoutMs =
+        typeof body?.turnTimeoutMs === 'number' && Number.isInteger(body.turnTimeoutMs)
+          ? Math.max(0, Math.min(3_600_000, body.turnTimeoutMs))
+          : undefined
+      const roundsCap =
+        typeof body?.roundsCap === 'number' && Number.isInteger(body.roundsCap)
+          ? Math.max(0, Math.min(999, body.roundsCap))
+          : undefined
+      this.room = { ...mintRoom(turnTimeoutMs, roundsCap), code }
       this.host.registry.set(this.room)
       await this.saveRow()
       return Response.json({ ok: true, code, hostToken: this.room.hostToken, urls: this.joinUrls(code) })
@@ -249,6 +270,10 @@ export class RoomDO extends DurableObject<Env> {
         graceKey: r.graceKey,
         lastActive: r.lastActive,
         disconnectedAt: r.players.map((p) => p.disconnectedAt ?? null),
+        // the LIVE absolute deadline — a wake resumes from this, never
+        // from a re-armed fresh duration (F2)
+        deadline: r.state?.deadline ?? null,
+        deadlineFor: r.state?.deadlineFor ?? null,
       }
       await this.ctx.storage.put('room', row)
       // every successful write re-derives the alarm: the expiry target
@@ -305,9 +330,22 @@ export class RoomDO extends DurableObject<Env> {
       graceKey: row.graceKey,
     }
     // restoreRoomFromSnapshot works through the host's ports (tokens
-    // re-key, clock disarm), then the v:2 extras return: the per-seat
-    // disconnect times the v:1 format drops (F2).
+    // re-key) — but it is the IMPORT path by shape, and it deliberately
+    // drops everything live: the validator rebuilds the state with the
+    // deadline fields nulled and the restore nulls both fuse keys
+    // ("imports are not hibernation wakes"). A wake is NOT an import:
+    // the v:2 extras return AFTER the restore, from the row — the fuse
+    // keys, the live absolute deadline (a wake resumes the in-flight
+    // clock; a stale one is neutralized by the alarm's key guard and
+    // fireDeadline's stale-key guard), and the per-seat disconnect
+    // times (F2, in full).
     restoreRoomFromSnapshot(room, validated, this.host)
+    room.timerKey = row.timerKey
+    room.graceKey = row.graceKey
+    if (room.state && row.deadline != null && row.timerKey != null) {
+      room.state.deadline = row.deadline
+      room.state.deadlineFor = row.deadlineFor
+    }
     const disconnected = row.disconnectedAt ?? []
     room.players.forEach((p, i) => {
       const d = disconnected[i]
@@ -492,9 +530,12 @@ export class RoomDO extends DurableObject<Env> {
     const minted = (await mintRes.json().catch(() => null)) as { ok?: boolean; code?: string } | null
     if (!minted?.ok || !minted.code) return null
     const stub = this.env.ROOMS.get(this.env.ROOMS.idFromName(minted.code))
+    // the fresh room KEEPS the timer/cap preferences — they ride the
+    // init (matching the Node adapter's resetRoom: "preferences, not
+    // part of the mess being reset")
     const initRes = await stub.fetch('https://room/init', {
       method: 'POST',
-      body: JSON.stringify({ code: minted.code }),
+      body: JSON.stringify({ code: minted.code, turnTimeoutMs, roundsCap }),
     })
     const init = (await initRes.json().catch(() => null)) as { ok?: boolean; hostToken?: string } | null
     if (!init?.ok || !init.hostToken) return null
