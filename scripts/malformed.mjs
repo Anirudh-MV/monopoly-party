@@ -9,6 +9,7 @@
 // Server must stay up: this is the one property under test.
 
 import { spawn } from 'node:child_process'
+import { mkdirSync, rmSync } from 'node:fs'
 import { WebSocket } from 'ws'
 import { client } from './ws-client.mjs'
 import { CODE_RE } from '../src/shared/codes.ts'
@@ -82,8 +83,19 @@ async function emitAck(sock, event, ...args) {
 }
 
 console.log('booting server …')
+// A FRESH snapshot dir per run. The suite leaks rooms by design (rooms are
+// created, imported, reset — many never released before the process dies),
+// and the server's registry cap (MAX_ROOMS) is load-bearing: booting with
+// the last runs' leftovers eventually fills the registry and room:create
+// starts failing nondeterministically mid-suite (first seen as a failed
+// create behind the ping flood, then as a crashed script). smoke.mjs keeps
+// its own fixtures in snapshots-test; this suite must not share a dir with
+// it, nor with its own past runs.
+const SNAP_DIR = 'snapshots-malformed'
+rmSync(SNAP_DIR, { recursive: true, force: true })
+mkdirSync(SNAP_DIR, { recursive: true })
 const server = spawn(process.execPath, ['dist/server/index.js'], {
-  env: { ...process.env, PORT: String(PORT), SNAP_DIR: 'snapshots-test', PARTY_KEY },
+  env: { ...process.env, PORT: String(PORT), SNAP_DIR, PARTY_KEY },
   stdio: ['ignore', 'pipe', 'pipe'],
 })
 server.stdout.on('data', (d) => process.stdout.write(d))
