@@ -666,3 +666,24 @@ button:hover { filter: brightness(1.06); }
   .overlay.topbar .tb-turn { overflow-wrap: anywhere; min-width: 0; }
   .overlay.ticker { max-width: 94vw; box-sizing: border-box; }
 }
+
+/* auction: the live sale is the focal point — lift it above the side
+   overlays (queue/holdings) on a solid card so nothing hides the bid,
+   and let long names wrap inside it. */
+.center3d:has(.auction) { z-index: 6; }
+.center3d .auction {
+  display: flex; flex-direction: column; align-items: center; gap: 0.8vh;
+  max-width: min(94vw, 80vh); min-width: 0; box-sizing: border-box;
+  background: color-mix(in srgb, var(--panel) 96%, transparent);
+  border: 1px solid var(--line); border-radius: 1.6vh; box-shadow: var(--shadow);
+  padding: 1.6vh 2.4vh; overflow-wrap: anywhere;
+}
+.center3d .auction .a-bidder, .center3d .auction .a-count { max-width: 100%; }
+
+/* god console: never wider than the screen; long names and chips wrap */
+.godpanel { min-width: 0; box-sizing: border-box; overflow-x: hidden; overflow-wrap: anywhere; }
+.godpanel button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.gp-sec { letter-spacing: 0.12em; }
+@media (max-aspect-ratio: 1/1) {
+  .godpanel { width: min(calc(100vw - 6vh), 62vh); }
+}
