@@ -51,7 +51,14 @@ export default {
 
     // ── Room creation (the room:create successor) ──
     if (url.pathname === '/api/rooms' && req.method === 'POST') {
-      const body = (await req.json().catch(() => null)) as { turnstileToken?: unknown } | null
+      const body = (await req.json().catch(() => null)) as { turnstileToken?: unknown; game?: unknown } | null
+      // The tenant the room is minted for (validated against the
+      // deployment's game list; unknown values 400 — never silently
+      // defaulted, the gateway is where the platform's honesty lives).
+      const game = body?.game
+      if (game != null && (typeof game !== 'string' || game !== 'monopoly')) {
+        return Response.json({ ok: false, error: 'Unknown game' }, { status: 400 })
+      }
       const ip = req.headers.get('CF-Connecting-IP')
       if (!(await turnstileOk(env, body?.turnstileToken, ip))) {
         return Response.json({ ok: false, error: 'That human check did not pass — no room was created' }, { status: 403 })
@@ -61,7 +68,10 @@ export default {
       // re-mints; three strikes is a freak collision run.
       const codes = env.CODES.get(env.CODES.idFromName('codes'))
       for (let i = 0; i < 3; i++) {
-        const mintRes = await codes.fetch('https://codes/mint', { method: 'POST', body: '{}' })
+        const mintRes = await codes.fetch('https://codes/mint', {
+          method: 'POST',
+          body: JSON.stringify({ game: 'monopoly' }),
+        })
         const minted = (await mintRes.json().catch(() => null)) as { ok?: boolean; code?: string } | null
         if (!minted?.ok || !minted.code) break
         const stub = env.ROOMS.get(env.ROOMS.idFromName(minted.code))
@@ -77,6 +87,40 @@ export default {
         return Response.json(await initRes.json(), { headers: { 'Cache-Control': 'no-store' } })
       }
       return Response.json({ ok: false, error: 'Server is full — try again in a few minutes' }, { status: 503 })
+    }
+
+    // ── The code's game: the agnostic join's question (§10) ──
+    if (url.pathname === '/api/rooms/lookup') {
+      const code = (url.searchParams.get('code') ?? '').toUpperCase()
+      if (!CODE_RE.test(code)) return Response.json({ ok: false }, { status: 404 })
+      const codes = env.CODES.get(env.CODES.idFromName('codes'))
+      return codes.fetch(`https://codes/lookup?code=${code}`)
+    }
+
+    // ── The agnostic join (§10): /join?code=X resolves the code's game
+    // and 302s to that game's controller with the code prefilled.
+    // Council rules, all three seats: the WHOLE query is forwarded (the
+    // gated Node host's ?key= rides along); 302 not 301 with no-store (a
+    // released code can be re-minted for a different game later); a
+    // lookup miss falls through to the default tenant — the controller's
+    // own dead-code handling is the honest message, no error page; and
+    // /join with no code lands on the default game's join form (the
+    // typed-URL habit keeps working, stored sessions keep rejoining). ──
+    if (url.pathname === '/join') {
+      const target = url.searchParams.has('code') ? `/monopoly/join${url.search}` : `/monopoly/join`
+      return new Response(null, { status: 302, headers: { Location: target, 'Cache-Control': 'no-store' } })
+    }
+
+    // ── The stale TV bookmark rescue (§10.3, Director-overruled): the
+    // root is the game browser now, but a TV's stored ?room=CODE link is
+    // a live party's screen — the server hands it back to the tenant,
+    // where dialAttach reclaims the host seat exactly as a same-path
+    // reload. Unknown codes land on the TV landing's own honest status. ──
+    if (url.pathname === '/' && url.searchParams.has('room')) {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: `/monopoly${url.search}`, 'Cache-Control': 'no-store' },
+      })
     }
 
     // ── The WS gateway ──
@@ -96,6 +140,11 @@ export default {
         allowed.add(`https://${own}`)
         if (!allowed.has(origin)) return new Response('Bad origin', { status: 403 })
       }
+      // One tenant today: the monopoly RoomDO is the direct route. The
+      // §10 game-resolution seam (lookup at the handshake + per-game DO
+      // dispatch) ships when a second game has a name — deferred by the
+      // Director's scope ruling, the DO's own 4404 stays the unknown-code
+      // guard in the meantime.
       return env.ROOMS.get(env.ROOMS.idFromName(code)).fetch(req)
     }
 
@@ -104,17 +153,26 @@ export default {
       return Response.json({ id: env.BUILD }, { headers: { 'Cache-Control': 'no-store' } })
     }
 
-    // ── The static site ──
-    // The app's entry pages: the droplet's express routes mapped onto
-    // asset fetches (assets alone would look for index.html, which the
-    // app has never had — host.html is the TV's landing).
+    // ── The static site (§10's path map: the root is the game browser,
+    // each game under its own prefix). The rewrite FORWARDS THE QUERY —
+    // WHATWG URL does not inherit it from the base (the live regression
+    // the side channel caught: every QR join link and TV mirror bookmark
+    // landed empty on this host), and html_handling "none" below keeps
+    // the assets layer from 307ing .html → extensionless and mangling
+    // the chain further. The rewrite is internal: the browser's address
+    // bar keeps the original path + query either way. ──
     const ENTRIES: Record<string, string> = {
-      '/': '/host.html',
-      '/join': '/controller.html',
-      '/simulate': '/sim.html',
+      '/': '/browser.html',
+      '/monopoly': '/host.html',
+      '/monopoly/join': '/controller.html',
+      '/monopoly/simulate': '/sim.html',
     }
     const entry = ENTRIES[url.pathname]
-    if (entry) return env.ASSETS.fetch(new Request(new URL(entry, url), req))
+    if (entry) {
+      const target = new URL(entry, url)
+      target.search = url.search
+      return env.ASSETS.fetch(new Request(target, req))
+    }
     return env.ASSETS.fetch(req)
   },
 }

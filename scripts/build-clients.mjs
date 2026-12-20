@@ -67,6 +67,9 @@ function emitHtml(names) {
     ['assets/host.html', 'public/host.html'],
     ['assets/controller.html', 'public/controller.html'],
     ['assets/sim.html', 'public/sim.html'],
+    // §10: the game browser at the root — links the hashed HOST_CSS
+    // (the .landing language lives there; no separate browser css)
+    ['assets/browser.html', 'public/browser.html'],
   ]
   for (const [src, dst] of templates) {
     let html = readFileSync(src, 'utf8')
@@ -81,7 +84,10 @@ function cleanupStaleArtifacts() {
   for (const name of HASHED_JS) keep.add(`${name}-${jsHashes[name]}.js`)
   for (const name of HASHED_CSS) keep.add(`${name}-${cssHashes[name]}.css`)
   for (const f of readdirSync('public')) {
-    const m = /^(host|controller|sim|deed)-[0-9a-f]{10}\.(js|css)$/.exec(f)
+    // the sweeper must know every hashed family — a missed name deletes
+    // the freshly hashed file on the NEXT build (the shared-map failure
+    // mode, recorded in 7ff7b10)
+    const m = /^(host|controller|sim|deed|browser)-[0-9a-f]{10}\.(js|css)$/.exec(f)
     if (m && !keep.has(f)) rmSync(`public/${f}`)
   }
 }

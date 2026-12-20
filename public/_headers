@@ -16,7 +16,13 @@
 /join
   Cache-Control: no-store
 
-/simulate
+/monopoly
+  Cache-Control: no-store
+
+/monopoly/join
+  Cache-Control: no-store
+
+/monopoly/simulate
   Cache-Control: no-store
 
 /host-*

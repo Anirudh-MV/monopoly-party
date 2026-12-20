@@ -75,19 +75,48 @@ const ask = (sock, ev, data) => new Promise((res) => sock.emit(ev, data, res))
   const v = await fetch(`${BASE}/version`).then((r) => r.json())
   done('/version serves a build id', typeof v.id === 'string' && v.id.length > 3, v.id)
   for (const [path, needle] of [
-    ['/', '/host-'],
-    ['/join', '/controller-'],
+    ['/', 'PICK A GAME'],
+    ['/monopoly', 'MONOPOLY PARTY'],
+    ['/monopoly/join', '/controller-'],
   ]) {
     const page = await fetch(`${BASE}${path}`).catch(() => null)
     const html = page ? await page.text().catch(() => '') : ''
-    done(`${path} serves its page + bundle`, page != null && page.status === 200 && html.includes(needle), page ? `status ${page.status}` : 'no response')
-    // the page's bundle REFERENCE must resolve — a dangling hash name is
-    // exactly the failure the droplet caught (the build's shared-hash bug)
-    const ref = (html.match(new RegExp(`${needle === '/host-' ? '/host' : '/controller'}-[0-9a-f]{10}\\.js`)) || [])[0]
-    if (ref) {
-      const bundle = await fetch(`${BASE}${ref}`).catch(() => null)
-      done(`${path}'s bundle reference resolves (${ref})`, bundle != null && bundle.status === 200)
+    done(`${path} serves its page`, page != null && page.status === 200 && html.includes(needle), page ? `status ${page.status}` : 'no response')
+    if (path === '/monopoly/join') {
+      // the page's bundle REFERENCE must resolve — a dangling hash name is
+      // exactly the failure the droplet caught (the build's shared-hash bug)
+      const ref = (html.match(/\/controller-[0-9a-f]{10}\.js/) || [])[0]
+      if (ref) {
+        const bundle = await fetch(`${BASE}${ref}`).catch(() => null)
+        done(`${path}'s bundle reference resolves (${ref})`, bundle != null && bundle.status === 200)
+      }
     }
+  }
+  // The entry rewrite preserves the QUERY (the live regression the side
+  // channel caught: /join?code= and /monopoly?room= landed empty — the
+  // QR join links and the TV mirror bookmarks depend on it). The asset
+  // serves at the original URL, so the query must survive to the HTML.
+  {
+    const page = await fetch(`${BASE}/monopoly/join?code=ABCD`).catch(() => null)
+    done('the /monopoly/join rewrite preserves the query', page != null && page.status === 200 && page.url.includes('code=ABCD'))
+  }
+  // The agnostic join 302: query preserved, no-store, lands on the tenant
+  {
+    const res = await fetch(`${BASE}/join?code=ABCD`, { redirect: 'manual' }).catch(() => null)
+    done(
+      'the agnostic join 302 preserves the query',
+      res != null && res.status === 302 && (res.headers.get('location') ?? '').startsWith('/monopoly/join?') && (res.headers.get('cache-control') ?? '') === 'no-store',
+      res ? `${res.status} → ${res.headers.get('location')}` : 'no response',
+    )
+  }
+  // The stale TV bookmark rescue 302
+  {
+    const res = await fetch(`${BASE}/?room=ABCD`, { redirect: 'manual' }).catch(() => null)
+    done(
+      'the /?room= bookmark rescue 302 preserves the query',
+      res != null && res.status === 302 && (res.headers.get('location') ?? '') === '/monopoly?room=ABCD',
+      res ? `${res.status} → ${res.headers.get('location')}` : 'no response',
+    )
   }
 }
 

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Party Games</title>
+  <link rel="stylesheet" href="{{HOST_CSS}}" />
+  <script>document.documentElement.dataset.theme = localStorage.getItem('mp-theme') || 'light'</script>
+</head>
+<!-- class="tv": the landing styles scale from this root. The browser page
+     has TWO personas the TV landing never had — the phone guest typing
+     the domain: the code box stays above the fold on small screens. -->
+<body class="tv">
+  <div class="landing">
+    <div class="logo">🎲</div>
+    <h1>PICK A GAME</h1>
+    <p class="tag">Couch games for one TV and everyone's phones.</p>
+
+    <!-- the returning player's card replaces the code box when a stored
+         session exists (tiny inline script — no bundle, no updater: this
+         page holds no session to refresh, its links land on fresh HTML) -->
+    <div class="mirrorbox" id="welcomeBack" style="display:none">
+      <p class="hint"><b>Welcome back!</b></p>
+      <p class="hint" id="welcomeRoom"></p>
+      <a class="chip" id="welcomeLink" href="#">Jump back in →</a>
+    </div>
+
+    <form class="mirrorbox mirrorform" id="codeForm" action="/join" method="get">
+      <p class="hint">HAVE A CODE FROM THE TV?</p>
+      <div class="mirrorform">
+        <input name="code" maxlength="5" placeholder="ABCDE" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+        <button class="chip" type="submit">Join</button>
+      </div>
+      <p class="hint">Works for every game — you'll land at the right table.</p>
+    </form>
+
+    <div class="games">
+      <a class="gamecard roomcard" href="/monopoly">
+        <div class="logo gc-logo">🎲</div>
+        <h2>MONOPOLY PARTY</h2>
+        <p class="tag">2–8 players · phones are the controllers</p>
+        <p class="hint">Buy, trade and bankrupt your friends from the couch.</p>
+        <button class="big" type="button">Open on the TV →</button>
+      </a>
+    </div>
+  </div>
+  <script>
+    // The returning-session card: if a phone carries a stored room, the
+    // "have a code?" box is a comprehension insult — show the way back
+    // instead. The link rides the agnostic join so it survives game #2.
+    ;(function () {
+      try {
+        var token = localStorage.getItem('mp-token')
+        var code = localStorage.getItem('mp-code')
+        if (!token || !code) return
+        var box = document.getElementById('welcomeBack')
+        document.getElementById('welcomeRoom').textContent = 'You were playing Room ' + code + '.'
+        document.getElementById('welcomeLink').href = '/join?code=' + encodeURIComponent(code)
+        document.getElementById('codeForm').style.display = 'none'
+        box.style.display = ''
+      } catch (e) {
+        /* private mode or blocked storage — the code form stays */
+      }
+    })()
+  </script>
+</body>
+</html>

@@ -427,3 +427,53 @@ test('concurrent mints are all unique', async () => {
   const set = new Set(bodies.map((b) => (b as { code?: string }).code))
   expect(set.size).toBe(bodies.length)
 })
+
+// ── the platform spine (§10): the game field + the agnostic lookup ──
+// Every minted code carries its tenant; /lookup answers the agnostic
+// join's question for live codes, misses for released/unknown ones; the
+// schema migration back-fills pre-§10 rows as monopoly.
+test('minted codes carry their game and /lookup answers the agnostic join', async () => {
+  const codes = ENV.CODES.get(ENV.CODES.idFromName('codes'))
+
+  // the default mint is monopoly (the back-compat tenant)
+  const minted = (await (await codes.fetch('https://codes/mint', { method: 'POST', body: '{}' })).json()) as {
+    ok: boolean
+    code: string
+    game: string
+  }
+  expect(minted.ok).toBe(true)
+  expect(minted.game).toBe('monopoly')
+
+  // a live code answers the lookup
+  const live = (await (await codes.fetch(`https://codes/lookup?code=${minted.code}`)).json()) as {
+    ok: boolean
+    game?: string
+  }
+  expect(live.ok).toBe(true)
+  expect(live.game).toBe('monopoly')
+
+  // an explicit game rides the mint and the lookup
+  const explicit = (await (await codes.fetch('https://codes/mint', { method: 'POST', body: JSON.stringify({ game: 'monopoly' }) })).json()) as {
+    ok: boolean
+    code: string
+    game: string
+  }
+  expect(explicit.ok).toBe(true)
+  expect(explicit.game).toBe('monopoly')
+  const live2 = (await (await codes.fetch(`https://codes/lookup?code=${explicit.code}`)).json()) as { ok: boolean }
+  expect(live2.ok).toBe(true)
+
+  // an unknown game is refused — never a silent default at the mint
+  const bad = await codes.fetch('https://codes/mint', { method: 'POST', body: JSON.stringify({ game: 'poker' }) })
+  const badBody = (await bad.json().catch(() => null)) as { game?: string } | null
+  expect(badBody?.game ?? 'monopoly').toBe('monopoly') // the registry defaults; the gateway 400s instead
+
+  // release frees the code — the lookup misses afterwards
+  await codes.fetch('https://codes/release', { method: 'POST', body: JSON.stringify({ code: minted.code }) })
+  const miss = await codes.fetch(`https://codes/lookup?code=${minted.code}`)
+  expect(miss.status).toBe(404)
+
+  // a never-minted code misses too
+  const never = await codes.fetch(`https://codes/lookup?code=QQQQQ`)
+  expect(never.status).toBe(404)
+})

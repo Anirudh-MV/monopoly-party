@@ -69,6 +69,7 @@ export class RoomDO extends DurableObject<Env> {
   private limited = false // rows-written quota exhausted: writes stop, play continues (F9)
   private host!: RoomHost
   private lastAlarmAt: number | null = null
+  private alarmWriteFailed = false // a rejected alarm write — the next rearm retries it
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -395,10 +396,24 @@ export class RoomDO extends DurableObject<Env> {
     if (grace != null) at = at == null ? grace : Math.min(at, grace)
     const exp = this.expiryAt()
     if (exp != null) at = at == null ? exp : Math.min(at, exp)
-    if (at === this.lastAlarmAt) return // setAlarm writes a row — only on real change
+    if (at === this.lastAlarmAt && !this.alarmWriteFailed) return // setAlarm writes a row — only on real change (or after a failed write)
+    // The memo commits SYNCHRONOUSLY (deliberate): restoreRoomFromSnapshot
+    // disarms through this port mid-restore — an async memo made the
+    // constructor's re-arm racy (the eviction diag caught the alarm lost).
+    // Quota-death retry (the game council's finding) rides the failure
+    // flag instead: a rejected write leaves alarmWriteFailed set, and the
+    // next rearm re-attempts even when the memo says "unchanged".
+    this.alarmWriteFailed = false
     this.lastAlarmAt = at
-    if (at == null) void this.ctx.storage.deleteAlarm()
-    else void this.ctx.storage.setAlarm(at)
+    const write = at == null ? this.ctx.storage.deleteAlarm() : this.ctx.storage.setAlarm(at)
+    void write.then(
+      () => {
+        this.alarmWriteFailed = false
+      },
+      () => {
+        this.alarmWriteFailed = true
+      },
+    )
   }
 
   async alarm(): Promise<void> {

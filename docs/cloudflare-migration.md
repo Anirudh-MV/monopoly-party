@@ -386,7 +386,51 @@ QRs use). The games list is hardcoded for one tenant; the extension
 point (serving the list from /api/config) is deliberately deferred
 until a second game exists.
 
-### 10.3 Back-compat notes
+### 10.3 The seam contracts (ruled by the council, gated on game #2)
+
+The minimal-honest subset ships NOW (the Director): the path move,
+the browser page, the CodesDO game field + /lookup, the /join 302, and
+the /?room= rescue redirect — on BOTH hosts. These contracts are the
+platform’s honesty rules a second game MUST ship with (each was a
+ship-blocker finding in its own right):
+
+1. **The attach acks carry the game; every client asserts its own.**
+   The join/mirror forms dial /ws/CODE directly — without the assert,
+   a game-B code typed into game A’s form joins the wrong room and
+   renders a foreign schema. On mismatch: never an error page — redirect
+   through the agnostic /join?code=X. (The wrong-room failure the F11
+   ruling exists to prevent, one level up.)
+2. **Per-game session keys.** Monopoly keeps mp-token/mp-playerid/
+   mp-code (origin-global, back-compat); game #2 MUST namespace its
+   own (mp-<game>-token) — a second controller reading monopoly’s keys
+   auto-dials the wrong room.
+3. **The URL’s ?code= beats the stored session** (shipped now): a
+   phone with an old session scanning a NEW room’s QR joins the table
+   it scanned — the old behavior silently rejoined the old room.
+4. **The WS handshake gains the lookup** (game #2): the gateway asks
+   CodesDO for the code’s game, then routes to that game’s DO class.
+   The DO’s own 4404 stays as the race guard (expire/reset wipe the
+   DO before releasing the code — the lookup passes in that window);
+   a lookup-miss still falls through to the default tenant; a lookup
+   ERROR refuses the handshake (fail closed — never answer "No room" for
+   a live game-B room). One tenant makes the dispatch a constant, so it
+   ships deferred (the Director’s scope ruling), not dead code on the
+   hot path.
+5. **The registry backstop** (game #2’s MUST): the release convention
+   lives in each game’s expire/reset — N authors, N chances to forget.
+   CodesDO gains an alarm sweep: aged candidates get PROBED (the game
+   field says which binding to ask "is this code live?") and only dead
+   ones release — a naive age-sweep would kill TV-attached rooms that
+   legitimately outlive any TTL. (Shipped NOW instead: the alarm-write
+   retry flag — the quota-death leak the sweep was demanded over.)
+6. **The shared write budget is account-global.** A second game’s
+   chattier engine taxes monopoly’s daily capacity — the Director must
+   own that number per tenant at onboarding, not discover it at
+   launch.
+7. **The copy rule:** the browser page, /join, and the WS never name
+   a game; game #2 ships its own controller bundle and its own card.
+
+### 10.4 Back-compat notes
 
 - The TV bookmark `/?room=CODE` breaks (the root is now the browser);
   the TV's stored host tokens (`mp-host-CODE`) are path-agnostic and

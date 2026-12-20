@@ -209,6 +209,17 @@ export function getJoinCode(): string {
 export function setJoinCode(code: string): void {
   joinCode = code
 }
+// An inline status for the join flow's name stage — the honest
+// no-room message lives HERE, beside the code field, so the guest
+// never strands on a later stage with the reason out of sight (§10
+// council ruling: the message and the input share a screen).
+let joinStatus = ''
+export function getJoinStatus(): string {
+  return joinStatus
+}
+export function setJoinStatus(status: string): void {
+  joinStatus = status
+}
 export function getJoinName(): string {
   return joinName
 }

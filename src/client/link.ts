@@ -40,6 +40,7 @@ export interface LinkOptions {
 
 type Ack = (res: unknown) => void
 const UPDATE_CLOSE = 4426 // the server is newer/older than this bundle
+const NO_ROOM_CLOSE = 4404 // the code has no room behind it — a verdict, not a blip
 
 // Module-scoped minimal shape of the one DOM API this file touches: the
 // suites import this file through the server program (no DOM lib), and
@@ -188,6 +189,14 @@ export class Link {
         // pill is the only sane next step, and reconnecting is noise.
         this.closedByUs = true
         this.fire('update')
+        return
+      }
+      if (e.code === NO_ROOM_CLOSE) {
+        // The code has no room behind it — same verdict class as the
+        // update close: reconnecting a dead code forever would spin
+        // "Reconnecting…" eternally instead of the honest no-room
+        // message (the UX council's ship-blocker).
+        this.closedByUs = true
         return
       }
       if (this.closedByUs || this.options.reconnect === false) return

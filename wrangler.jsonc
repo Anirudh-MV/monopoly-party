@@ -16,6 +16,11 @@
   "assets": {
     "directory": "public",
     "binding": "ASSETS",
+    // "none": the entry rewrites fetch /host.html?room=X directly — the
+    // default auto-trailing-slash 307s .html → extensionless, a second
+    // hop that once again drops the query (the live regression). The
+    // user-facing paths never show .html; the rewrites are internal.
+    "html_handling": "none",
     "not_found_handling": "404-page"
   },
   "durable_objects": {

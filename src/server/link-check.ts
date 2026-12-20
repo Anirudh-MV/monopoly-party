@@ -142,6 +142,23 @@ function rig(): { sockets: FakeSocket[]; link: Link; connect: () => FakeSocket }
   check(!link.connected, 'the link stays down after 4426')
 }
 
+// ── 4b. 4404: a no-room verdict stops the loop (no eternal redial of
+// a dead code — the §10 council ship-blocker: reconnecting a verdict
+// spins "Reconnecting…" forever instead of the honest message) ──
+{
+  const { sockets, link } = rig()
+  sockets[0].open()
+  let disconnected = 0
+  link.on('disconnect', () => {
+    disconnected++
+  })
+  sockets[0].closed(4404, 'no room')
+  check(disconnected === 1, 'the no-room close fired disconnect (the onNoRoom path rides it)')
+  await sleep(1_200)
+  check(sockets.length === 1, 'no reconnect followed a 4404 close')
+  check(!link.connected, 'the link stays down after 4404')
+}
+
 // ── 5. Manual disconnect: no reconnect, buffer abandoned ──
 {
   const { sockets, link } = rig()

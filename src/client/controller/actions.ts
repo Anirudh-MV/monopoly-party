@@ -40,6 +40,7 @@ import {
   setJoinName,
   setJoinPiece,
   setJoinStage,
+  setJoinStatus,
   setJoinCode,
   setLastCardSeq,
   setLedgerTab,
@@ -103,8 +104,9 @@ export function resetScreenStates(): void {
   resetFrozenEffect()
 }
 
-// One delegated handler serves BOTH roots (see module header).
-export function onActionClick(ev: MouseEvent): void {
+// One delegated handler serves BOTH roots (see module header). Async:
+// the joinNext pre-check awaits the registry lookup.
+export async function onActionClick(ev: MouseEvent): Promise<void> {
   const el = (ev.target as HTMLElement).closest('[data-act]') as HTMLElement | null
   if (!el) return
   const act = el.dataset.act
@@ -129,8 +131,22 @@ export function onActionClick(ev: MouseEvent): void {
       const name = stripEmoji((document.getElementById('name') as HTMLInputElement).value)
       if (!CODE_RE.test(code)) return toast('Enter the room code from the TV')
       if (!name) return toast('Enter your name first')
+      // Fail at tap ONE, not tap four (§10 council ruling): the lookup
+      // pre-check asks the registry whether the code is live BEFORE the
+      // guest invests in the piece stage. A miss lands the honest status
+      // beside the code field. Cheap on failure, skipped on any error —
+      // the dial-time 4404 remains the authoritative check either way.
       setJoinCode(code)
       setJoinName(name)
+      const lookup = await fetch(`/api/rooms/lookup?code=${encodeURIComponent(code)}`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+      if (lookup && lookup.ok !== true) {
+        setJoinStatus('No room with that code — the party may have moved on. Get the fresh code from the TV.')
+        renderJoin()
+        return
+      }
+      setJoinStatus('')
       setJoinStage('piece')
       renderJoin()
       break

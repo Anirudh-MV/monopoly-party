@@ -572,8 +572,8 @@ function renderLobby(l: LobbyInfo): void {
         <div class="code-label">ROOM CODE</div>
         <div class="code">${l.code}</div>
         <canvas id="qr" width="260" height="260"></canvas>
-        <div class="url">${esc(urls[0] ?? 'http://(this computer\u2019s LAN IP):3000/join')}</div>
-        <p class="hint">Scan the QR — or type the URL and code on any phone</p>
+        <div class="url">${esc(location.origin)}</div>
+        <p class="hint">Scan the QR — or open ${esc(location.host)} on any phone and punch in the code</p>
         <p class="hint">Anyone with this code can join — share it with your table.</p>
       </div>
       <div class="joined">

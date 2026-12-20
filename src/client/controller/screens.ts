@@ -28,6 +28,7 @@ import {
   getJoinName,
   getJoinPiece,
   getJoinStage,
+  getJoinStatus,
   getLobby,
   getLobbyColorSel,
   getLobbySel,
@@ -82,6 +83,7 @@ export function renderJoin(): void {
       <div class="join">
         <h1>MONOPOLY PARTY</h1>
         <div class="card">
+          ${getJoinStatus() ? `<p class="joinstatus">${esc(getJoinStatus())}</p>` : ''}
           <label>Room code</label>
           <input id="code" maxlength="${CODE_LEN}" autocomplete="off" autocapitalize="characters" placeholder="${CODE_PLACEHOLDER}" value="${esc(preCode || getJoinCode())}" />
           <label>Your name <span class="hint-inline">(no emojis)</span></label>

@@ -11,6 +11,7 @@ public/sim.js.map
 public/host.html
 public/controller.html
 public/sim.html
+public/browser.html
 public/host-[0-9a-f]*.js
 public/host-[0-9a-f]*.js.map
 public/controller-[0-9a-f]*.js

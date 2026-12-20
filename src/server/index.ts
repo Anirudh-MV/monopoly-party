@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { networkInterfaces } from 'node:os'
 import path from 'node:path'
 import { attach, flushSnapshots, type WsGate } from './rooms.js'
+import { CODE_RE } from '../shared/codes.js'
 
 const PORT = Number(process.env.PORT ?? 3000)
 
@@ -86,6 +87,7 @@ function clientIp(headers: IncomingHttpHeaders, remote: string | undefined): str
 }
 
 const app = express()
+app.use(express.json()) // /api/rooms reads a JSON body (the §10 game param)
 
 // HTTP gate: pages and bundles. WebSocket upgrades never pass through
 // express, so the socket side is guarded separately below (the /ws
@@ -153,7 +155,14 @@ app.get('/version', (_q, res) => {
 // claims it with room:hostJoin. The per-socket counters of the legacy
 // room:create event don't apply to an anonymous POST — the party gate
 // owns abuse on this host.
-app.post('/api/rooms', (_q, res) => {
+app.post('/api/rooms', (req, res) => {
+  // §10 parity: the tenant is explicit and validated (one game on this
+  // host — anything else is a 400, never a silent default).
+  const game = (req.body as { game?: unknown } | undefined)?.game
+  if (game != null && game !== 'monopoly') {
+    res.set('Cache-Control', 'no-store')
+    return res.status(400).json({ ok: false, error: 'Unknown game' })
+  }
   const room = roomsApi.mint()
   if (!room) {
     res.set('Cache-Control', 'no-store')
@@ -168,10 +177,46 @@ app.get('/api/config', (_q, res) => {
   res.set('Cache-Control', 'no-store')
   res.json({ turnstileSitekey: null, wsHost: null })
 })
+// The agnostic join's parity question (§10): is a code live? This host
+// serves one game, so the answer is existence + game: 'monopoly'.
+app.get('/api/rooms/lookup', (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  const code = String(req.query.code ?? '').toUpperCase()
+  if (!CODE_RE.test(code) || !roomsApi.lookup(code)) return res.status(404).json({ ok: false })
+  res.json({ ok: true, game: 'monopoly' })
+})
 app.use(express.static(pub))
-app.get('/', (_q, res) => res.sendFile(path.join(pub, 'host.html')))
-app.get('/join', (_q, res) => res.sendFile(path.join(pub, 'controller.html')))
-app.get('/simulate', (_q, res) => res.sendFile(path.join(pub, 'sim.html')))
+// ── The §10 path map (parity with the CF gateway): the root is the
+// game browser; each game under its own prefix. Trailing-slash tolerant
+// (the UI council's NICE): /monopoly/ behaves as /monopoly. The stale
+// TV bookmark (?room=CODE) is rescued server-side at the root — the
+// Director overruled the browser-page note: a live party's screen goes
+// back to its tenant, unknown codes land on the TV landing's own
+// honest status. ──
+const ENTRIES: Record<string, string> = {
+  '/': 'browser.html',
+  '/monopoly': 'host.html',
+  '/monopoly/join': 'controller.html',
+  '/monopoly/simulate': 'sim.html',
+}
+app.get(['/', '/monopoly', '/monopoly/', '/monopoly/join', '/monopoly/simulate'], (req, res) => {
+  if (req.path === '/' && typeof req.query.room === 'string' && req.query.room) {
+    res.set('Cache-Control', 'no-store')
+    const search = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''
+    return res.redirect(302, `/monopoly${search}`)
+  }
+  const key = ENTRIES[req.path] ?? ENTRIES[req.path.replace(/\/$/, '') ?? ''] ?? 'browser.html'
+  res.set('Cache-Control', 'no-store')
+  res.sendFile(path.join(pub, key))
+})
+// ── The agnostic join (§10): 302 to the default tenant's controller,
+// the WHOLE query forwarded (this host's ?key= must survive the hop),
+// no-store, never 301 (a released code can be re-minted later). ──
+app.get('/join', (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  const search = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''
+  res.redirect(302, `/monopoly/join${search}`)
+})
 
 // Last-resort error handler: log the details server-side, show the client a
 // plain message — express's default page leaks stack traces.

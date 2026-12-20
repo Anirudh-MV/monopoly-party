@@ -13,7 +13,7 @@ import { BoundSocket, makeBrowserSocket, wsUrl } from '../bound-socket.js'
 import { bootReady } from '../boot-config.js'
 import { startUpdater } from '../version-check.js'
 import type { Action } from '../../shared/types.js'
-import { getMyCode, getMyPlayerId, getMyToken, setMyCode, setMyPlayerId, setMyToken, setRejoinPending } from './state.js'
+import { getMyCode, getMyPlayerId, getMyToken, setJoinStage, setJoinStatus, setMyCode, setMyPlayerId, setMyToken, setRejoinPending } from './state.js'
 import { toast } from './shared.js'
 import { render } from './screens.js'
 
@@ -31,20 +31,23 @@ export interface RejoinAck {
   error?: string
 }
 
-// The phone's room-bound socket. The DO's unknown-room close clears the
-// stale session and says exactly what happened.
+// The phone's room-bound socket. The DO's unknown-room close is a
+// VERDICT: the stored session is stale (or the typed code is dead) —
+// clear it, say exactly what happened, and land the guest back at the
+// name stage where the code field and the message share a screen (the
+// UX council's ship-blocker: the old flow stranded them on the piece
+// stage with a 2.6s toast, then silently redialed forever).
 export const socket = new BoundSocket({
   url: wsUrl,
   makeSocket: makeBrowserSocket,
   onNoRoom: () => {
-    toast('No room with that code')
-    if (getMyToken() != null) {
-      setMyToken(null)
-      setMyPlayerId(null)
-      setMyCode(null)
-      setRejoinPending(false)
-      render()
-    }
+    toast('No room with that code — check the TV for a fresh one.')
+    setMyToken(null)
+    setMyPlayerId(null)
+    setRejoinPending(false)
+    setJoinStage('name')
+    setJoinStatus('No room with that code — the party may have moved on. Get the fresh code from the TV.')
+    render()
   },
 })
 
@@ -84,11 +87,18 @@ function rejoinNow(): void {
 
 // A stored session dials its room on load (the update pill + render
 // reactions replay onto the connection automatically) — after the boot
-// config knows where to dial.
+// config knows where to dial. The URL's ?code= is EXPLICIT FRESH INTENT
+// and beats the stored session: a phone with an old room's session
+// scanning a NEW table's QR must join the table it just scanned, not
+// silently rejoin the old room (the game council's wrong-room router).
+// Same code (a returning bookmark) → the seamless rejoin, as ever.
 {
+  const urlCode = (new URLSearchParams(location.search).get('code') ?? '').toUpperCase()
   const token = getMyToken()
   const code = getMyCode()
-  if (token && code) void bootReady.then(() => socket.connectTo(code, () => rejoinNow()))
+  if (token && code && (!urlCode || urlCode === code)) {
+    void bootReady.then(() => socket.connectTo(code, () => rejoinNow()))
+  }
 }
 
 // A dead socket silently queues emits forever — every player-initiated

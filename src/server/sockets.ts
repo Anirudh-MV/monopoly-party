@@ -85,7 +85,7 @@ export function attach(
   getJoinUrls: (code: string) => string[],
   snapshotDir = 'snapshots',
   gate?: WsGate,
-): { mint: (opts?: { turnTimeoutMs?: number; roundsCap?: number }) => Room | null } {
+): { mint: (opts?: { turnTimeoutMs?: number; roundsCap?: number }) => Room | null; lookup: (code: string) => boolean } {
   // ── The host's ports (ports.ts defines the seams) ──
   const roomMap = new Map<string, Room>()
   const registry: Registry = {
@@ -164,6 +164,9 @@ export function attach(
     registry.set(room)
     return room
   }
+  // The §10 agnostic join's parity question: is a code live (and for
+  // which game — always monopoly on this host)?
+  const lookup = (code: string): boolean => registry.has(code)
 
   function hub(): Hub {
     return {
@@ -313,7 +316,7 @@ const sid = crypto.randomUUID()
     safe('idle-room cleanup', undefined, () => sweepIdleRooms(host))
   }, 5 * 60 * 1000).unref?.()
 
-  return { mint }
+  return { mint, lookup }
 }
 
 export { flushSnapshots }

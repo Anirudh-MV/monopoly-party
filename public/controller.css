@@ -147,6 +147,10 @@ button.disabled, button:disabled { opacity: 0.4; }
 .banner.good { background: color-mix(in srgb, var(--good) 14%, var(--panel)); color: var(--good); border: 1px solid var(--good); }
 .banner.info { background: var(--panel); border: 1px solid var(--line); }
 .banner.debt { background: color-mix(in srgb, var(--bad) 14%, var(--panel)); color: var(--bad); border: 1px solid #d98080; font-size: 18px; }
+
+/* the join flow's inline status (§10): the no-room verdict beside the
+   code field — the debt register, calmer: attention, not alarm */
+.joinstatus { margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px; font-weight: 600; line-height: 1.4; background: color-mix(in srgb, var(--bad) 12%, var(--panel)); color: var(--bad); border: 1px solid #d98080; }
 .banner.auction { background: color-mix(in srgb, var(--money-bright) 14%, var(--panel)); color: var(--money-bright); border: 1px solid var(--money-bright); }
 .banner.card-chance { background: color-mix(in srgb, #c2410c 10%, var(--panel)); border: 1px solid #c2410c; }
 .banner.card-chest { background: color-mix(in srgb, #0e7490 10%, var(--panel)); border: 1px solid #0e7490; }
