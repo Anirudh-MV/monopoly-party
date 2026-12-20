@@ -76,7 +76,10 @@ const ask = (sock, ev, data) => new Promise((res) => sock.emit(ev, data, res))
   done('/version serves a build id', typeof v.id === 'string' && v.id.length > 3, v.id)
   for (const [path, needle] of [
     ['/', 'PICK A GAME'],
-    ['/monopoly', 'MONOPOLY PARTY'],
+    // the TV page's own title (the browser's uppercase MONOPOLY PARTY card
+    // does not live here; and the title's dash is an EM DASH that the
+    // Windows console renders as a hyphen - avoid the glyph entirely)
+    ['/monopoly', 'Monopoly Party'],
     ['/monopoly/join', '/controller-'],
   ]) {
     const page = await fetch(`${BASE}${path}`).catch(() => null)
