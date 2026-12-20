@@ -88,8 +88,59 @@
     width: auto; max-height: 26vh;
     flex-direction: row; overflow-x: auto; overflow-y: hidden;
   }
-  .phone { min-width: 250px; flex-shrink: 0; }
+  /* a fixed width: flex-shrink:0 alone sizes a card to its longest banner */
+  .phone { width: min(280px, calc(100vw - 44px)); flex-shrink: 0; }
 }
 
 /* sim: player tokens stay emoji — this is a diagnostic harness, and its
    board cells use emoji as the 2D piece representation (council ruling) */
+
+/* ── overflow guards (long names, narrow windows) ──
+   Scoped to .simgame so the shared host.css grid/queue/ticker styles that
+   the TV also uses stay untouched. */
+.simtop { max-width: calc(100vw - 28px); flex-wrap: wrap; justify-content: flex-end; }
+.simtop .stat { min-width: 0; overflow-wrap: anywhere; }
+.simmenu .sheet { max-height: 92vh; overflow-y: auto; }
+.simmenu h2, .simmenu label, .simmenu .hint { overflow-wrap: anywhere; }
+.simmenu .row .big { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ph-top { min-width: 0; }
+.ph-cash { flex: none; }
+.ph-banner, .ph-note { overflow-wrap: anywhere; min-width: 0; }
+.pbtn { max-width: 100%; overflow-wrap: anywhere; }
+/* the turn queue sizes to its widest name: cap it so .qn's ellipsis kicks in */
+.simgame .overlay.queue { max-width: calc(100vw - 6vh); min-width: min(40vh, calc(100vw - 6vh)); }
+.simgame .qc { flex: none; }
+/* board cells: long space names break inside the cell instead of being
+   cut mid-glyph at the cell edge */
+.simgame .cell .nm, .simgame .cell .pr, .simgame .cell .corner {
+  min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+}
+.simgame .cell .nm {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.simgame .cell .toks { min-width: 0; max-width: 100%; overflow-wrap: anywhere; letter-spacing: -3px; }
+/* center of the board: turn line, debt banner, auction, winner wrap */
+.simgame .center { min-width: 0; min-height: 0; overflow: hidden; }
+.simgame .center > *, .simgame .center .auction > *, .simgame .center .winner > * {
+  max-width: 100%; min-width: 0; overflow-wrap: anywhere;
+}
+/* tiny boards (cells under ~50px): a name can't fit, so cells show the
+   colour bar + price + tokens and the centre text scales down */
+@media (max-width: 560px), (max-height: 560px) {
+  .simgame .cell { padding: 2px; font-size: 9px; }
+  .simgame .cell .nm, .simgame .cell .corner .sub { display: none; }
+  .simgame .cell .pr { font-size: 8px; }
+  .simgame .cell .corner { font-size: 11px; }
+  .simgame .center .turn { font-size: clamp(12px, 4vw, 4vh); }
+  .simgame .center .banner { font-size: clamp(11px, 3.4vw, 3.4vh); padding: 4px 8px; }
+}
+/* phones: the top-right controls and the top-left queue share one row, so
+   the stats pill steps aside and the queue leaves room for the buttons */
+@media (max-width: 560px) {
+  .simtop .stat { display: none; }
+  .simgame .overlay.queue { max-width: calc(100vw - 6vh - 124px); min-width: 0; }
+  .simgame .qhead { font-size: min(2.3vh, 11px); }
+  .simgame .qnow { font-size: min(3.7vh, 17px); }
+  .simgame .qitem { font-size: min(2.9vh, 14px); }
+}
