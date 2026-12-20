@@ -92,8 +92,9 @@ export default {
       if (origin) {
         const allowed = new Set<string>()
         if (env.PAGE_HOST) allowed.add(`https://${env.PAGE_HOST}`)
-        const own = new URL(req.url).host
-        allowed.add(`https://${own}`)
+        // this request's own origin (https in production; the plain-http
+        // origin under `wrangler dev`, where a browser was refused 403)
+        allowed.add(url.origin)
         if (!allowed.has(origin)) return new Response('Bad origin', { status: 403 })
       }
       return env.ROOMS.get(env.ROOMS.idFromName(code)).fetch(req)
@@ -108,13 +109,22 @@ export default {
     // The app's entry pages: the droplet's express routes mapped onto
     // asset fetches (assets alone would look for index.html, which the
     // app has never had — host.html is the TV's landing).
+    //
+    // The targets are the EXTENSIONLESS asset paths on purpose: the
+    // assets binding's default html_handling answers "/controller.html"
+    // with a 307 to "/controller", and that redirect is built from the
+    // rewritten URL — so the browser lands on /controller with the
+    // query string gone. Every QR/join link (/join?code=XXXXX) lost its
+    // code that way, and /?room=CODE lost its room. "/controller" is
+    // served 200 in place, the address bar keeps /join?code=…, and the
+    // query is carried along for good measure.
     const ENTRIES: Record<string, string> = {
-      '/': '/host.html',
-      '/join': '/controller.html',
-      '/simulate': '/sim.html',
+      '/': '/host',
+      '/join': '/controller',
+      '/simulate': '/sim',
     }
     const entry = ENTRIES[url.pathname]
-    if (entry) return env.ASSETS.fetch(new Request(new URL(entry, url), req))
+    if (entry) return env.ASSETS.fetch(new Request(new URL(entry + url.search, url), req))
     return env.ASSETS.fetch(req)
   },
 }

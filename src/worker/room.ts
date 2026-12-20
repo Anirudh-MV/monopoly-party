@@ -62,6 +62,16 @@ interface RoomRowV2 extends RoomSnapshot {
   deadlineFor: string | null
 }
 
+// A send to a socket that is mid-close throws; one dying phone must not
+// abort the broadcast loop for everyone else at the table.
+function sendSafe(ws: WebSocket, frame: string): void {
+  try {
+    ws.send(frame)
+  } catch {
+    /* closing/closed — its close handler does the bookkeeping */
+  }
+}
+
 const NO_ROOM_CLOSE = 4404 // unknown-code close: the client maps it to "No room with that code"
 
 export class RoomDO extends DurableObject<Env> {
@@ -69,6 +79,18 @@ export class RoomDO extends DurableObject<Env> {
   private limited = false // rows-written quota exhausted: writes stop, play continues (F9)
   private host!: RoomHost
   private lastAlarmAt: number | null = null
+  // The LIVE attachment per socket, keyed by its sid. The runtime mutates
+  // SocketData in place (join/rejoin set role+playerId, kick/stale-clear
+  // wipe them) and then broadcasts in the SAME handler — so every read
+  // must see those mutations immediately. deserializeAttachment() hands
+  // back a fresh copy each call: reading it directly meant a joining
+  // phone was still role-less when broadcastLobby ran (it never got its
+  // lobby push and sat on the join screen), a rejoining phone missed its
+  // view, and a kicked/stale socket kept its identity forever because
+  // the mutation landed on a throwaway copy. All reads go through attOf;
+  // flushAtts() persists the cache (hibernation survival) after every
+  // event the DO handles.
+  private atts = new Map<string, Att>()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -126,10 +148,38 @@ export class RoomDO extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server)
     const att: Att = { ...({} as SocketData), sid: crypto.randomUUID(), bucket: freshBucket() }
     server.serializeAttachment(att)
+    this.atts.set(att.sid, att)
     if (!(proto >= Number(this.env.PROTOCOL_MIN)) || !(proto <= Number(this.env.PROTOCOL_MAX))) {
       server.close(4426, 'update')
     }
     return new Response(null, { status: 101, webSocket: pair[0] })
+  }
+
+  // The one read path for a socket's identity (see `atts`).
+  private attOf(ws: WebSocket): Att {
+    const stored = ws.deserializeAttachment() as Att
+    const live = this.atts.get(stored.sid)
+    if (live) return live
+    this.atts.set(stored.sid, stored)
+    return stored
+  }
+
+  // Persist every cached attachment back onto its socket, so the
+  // mutations survive hibernation; drop cache rows for sockets gone.
+  private flushAtts(): void {
+    const seen = new Set<string>()
+    for (const ws of this.ctx.getWebSockets()) {
+      const sid = (ws.deserializeAttachment() as Att).sid
+      const live = this.atts.get(sid)
+      seen.add(sid)
+      if (!live) continue
+      try {
+        ws.serializeAttachment(live)
+      } catch {
+        /* a socket mid-close can refuse; its identity no longer matters */
+      }
+    }
+    for (const sid of this.atts.keys()) if (!seen.has(sid)) this.atts.delete(sid)
   }
 
   private noRoom(): Response {
@@ -186,20 +236,20 @@ export class RoomDO extends DurableObject<Env> {
       toHosts: (code, ev, data) => {
         const frame = evFrame(ev, data)
         for (const ws of self.ctx.getWebSockets()) {
-          const att = ws.deserializeAttachment() as Att
-          if (att.code === code && (att.role === 'host' || att.role === 'watcher')) ws.send(frame)
+          const att = self.attOf(ws)
+          if (att.code === code && (att.role === 'host' || att.role === 'watcher')) sendSafe(ws, frame)
         }
       },
       toPlayer: (code, pid, ev, data) => {
         const frame = evFrame(ev, data)
         for (const ws of self.ctx.getWebSockets()) {
-          const att = ws.deserializeAttachment() as Att
-          if (att.code === code && att.role === 'player' && att.playerId === pid) ws.send(frame)
+          const att = self.attOf(ws)
+          if (att.code === code && att.role === 'player' && att.playerId === pid) sendSafe(ws, frame)
         }
       },
       getConn: (sid) => {
         for (const ws of self.ctx.getWebSockets()) {
-          const att = ws.deserializeAttachment() as Att
+          const att = self.attOf(ws)
           if (att.sid === sid) return self.toConn(ws, att)
         }
         return undefined
@@ -207,7 +257,7 @@ export class RoomDO extends DurableObject<Env> {
       hostChannel: (code) => {
         const out: Conn[] = []
         for (const ws of self.ctx.getWebSockets()) {
-          const att = ws.deserializeAttachment() as Att
+          const att = self.attOf(ws)
           if (att.code === code && (att.role === 'host' || att.role === 'watcher')) out.push(self.toConn(ws, att))
         }
         return out
@@ -239,7 +289,7 @@ export class RoomDO extends DurableObject<Env> {
       id: att.sid,
       data: att,
       emit: (ev, payload) => {
-        ws.send(evFrame(ev, payload))
+        sendSafe(ws, evFrame(ev, payload))
       },
       // Membership IS the attachment (code/role/pid); channel joins are
       // the runtime's Node-era mechanics and are deliberately no-ops.
@@ -300,7 +350,7 @@ export class RoomDO extends DurableObject<Env> {
 
   private sendAll(ev: string, data: unknown): void {
     const frame = evFrame(ev, data)
-    for (const ws of this.ctx.getWebSockets()) ws.send(frame)
+    for (const ws of this.ctx.getWebSockets()) sendSafe(ws, frame)
   }
 
   private async restoreRow(row: RoomRowV2): Promise<void> {
@@ -356,7 +406,7 @@ export class RoomDO extends DurableObject<Env> {
     // seat socketIds come from the attachments (F2: only the disconnect
     // times persist — the socket identities are re-derived).
     for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as Att
+      const att = this.attOf(ws)
       if (att.code !== room.code) continue
       if (att.role === 'host' || att.role === 'watcher') room.hostSockets.add(att.sid)
       if (att.role === 'player' && att.playerId) {
@@ -501,7 +551,7 @@ export class RoomDO extends DurableObject<Env> {
     // the closes — an ack sent after its own socket began closing never
     // lands.
     for (const ws of this.ctx.getWebSockets()) {
-      const a = ws.deserializeAttachment() as Att
+      const a = this.attOf(ws)
       if (a.code !== old.code) continue
       if (a.role === 'host' || a.role === 'watcher') {
         // the initiator learns everything via the ack — a second
@@ -545,7 +595,7 @@ export class RoomDO extends DurableObject<Env> {
   // ── WebSocket lifecycle (the Hibernation API) ──
 
   async webSocketMessage(ws: WebSocket, raw: ArrayBuffer | string): Promise<void> {
-    const att = ws.deserializeAttachment() as Att
+    const att = this.attOf(ws)
     const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
     const conn = this.toConn(ws, att)
     const handlers = makeHandlers(this.host, conn, att, (code: string) => this.joinUrls(code), { create: false })
@@ -563,28 +613,44 @@ export class RoomDO extends DurableObject<Env> {
       bad: (code, reason) => ws.close(code, reason),
     })
     // The attachment IS the persisted socket state — re-serialize after
-    // every message (identity + rate bucket mutations).
-    ws.serializeAttachment(att)
+    // every message (identity + rate bucket mutations). ALL sockets, not
+    // just the sender: a join/kick/rejoin also rewrites OTHER sockets'
+    // identities (the stale-socket clear, the kicked phone).
+    this.flushAtts()
     // Any real event keeps the room alive and re-derives the alarm
     // (alarm wakes never touch lastActive — they route here, not there).
     this.rearm()
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
-    const att = ws.deserializeAttachment() as Att
+    const att = this.attOf(ws)
+    // The closing socket can still be listed by getWebSockets() while
+    // this handler runs: strip its channel identity (a COPY keeps the
+    // seat bookkeeping below) so the broadcast skips it. The stripped
+    // entry stays cached (a later attOf must not resurrect the stored
+    // identity); flushAtts drops it once the socket is no longer listed.
+    const closing = { ...att }
+    att.code = undefined
+    att.role = undefined
+    att.playerId = undefined
+    try {
+      ws.serializeAttachment(att)
+    } catch {
+      /* already closed: the cache entry alone keeps it stripped */
+    }
     const room = this.room
-    if (!room || att.code !== room.code) return
-    if (att.role === 'host') room.hostSockets.delete(att.sid)
-    if (att.role === 'player' && att.playerId) {
-      const e = room.players.find((x) => x.meta.id === att.playerId)
+    if (!room || closing.code !== room.code) return
+    if (closing.role === 'host') room.hostSockets.delete(closing.sid)
+    if (closing.role === 'player' && closing.playerId) {
+      const e = room.players.find((x) => x.meta.id === closing.playerId)
       // Only the player's CURRENT connection counts: a stale socket
       // dying late must not touch the seat or steal the crown.
-      const wasCurrent = e != null && e.socketId === att.sid
+      const wasCurrent = e != null && e.socketId === closing.sid
       if (wasCurrent) {
         e.socketId = null
         e.disconnectedAt = Date.now()
       }
-      if (wasCurrent && att.playerId === room.hostPlayerId) promoteHostOnDisconnect(room)
+      if (wasCurrent && closing.playerId === room.hostPlayerId) promoteHostOnDisconnect(room)
     }
     broadcast(room, this.host)
     this.rearm()
