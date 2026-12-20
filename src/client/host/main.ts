@@ -566,11 +566,12 @@ function renderLobby(l: LobbyInfo): void {
   const players = l.players
     .map(
       (p) =>
-        `<li${p.id === l.hostId ? ' class="crowned"' : ''}><span class="dot" style="background:${p.color}"></span><span class="ptoken">${avathumb(p)}</span> ${esc(p.name)}${p.id === l.hostId ? ' <span class="crown">Host</span>' : ''}${p.connected ? '' : '<em class="off">offline</em>'}</li>`,
+        `<li${p.id === l.hostId ? ' class="crowned"' : ''}><span class="dot" style="background:${p.color}"></span><span class="ptoken">${avathumb(p)}</span><span class="pname">${esc(p.name)}</span>${p.id === l.hostId ? '<span class="crown">Host</span>' : ''}${p.connected ? '' : '<em class="off">offline</em>'}</li>`,
     )
     .join('')
   $app.innerHTML = `
-    <div class="lobby">
+    <div class="lobby${l.players.length > 4 ? ' many' : ''}">
+      <div class="lobbyleft">
       <h1>MONOPOLY PARTY</h1>
       <div class="roomcard">
         <div class="code-label">ROOM CODE</div>
@@ -579,6 +580,7 @@ function renderLobby(l: LobbyInfo): void {
         <div class="url">${esc(urls[0] ?? 'http://(this computer\u2019s LAN IP):3000/join')}</div>
         <p class="hint">Scan the QR — or type the URL and code on any phone</p>
         <p class="hint">Anyone with this code can join — share it with your table.</p>
+      </div>
       </div>
       <div class="joined">
         <h2>PLAYERS · ${l.players.length}</h2>
@@ -603,7 +605,7 @@ function renderLobby(l: LobbyInfo): void {
     </div>`
   const canvas = document.getElementById('qr') as HTMLCanvasElement | null
   if (canvas && urls[0]) {
-    QRCode.toCanvas(canvas, urls[0], { width: 260, margin: 1 }).catch(() => {})
+    QRCode.toCanvas(canvas, urls[0], { width: 520, margin: 1 }).catch(() => {})
   }
   // pre-warm the exact (model, colour) thumbnails the first game frame
   // will need, while the room is still filling up
@@ -871,6 +873,7 @@ function updateStandings(v: HostView): void {
     })
     .join('')
   el.innerHTML = `<div class="shead">${over ? 'FINAL STANDINGS' : 'HOLDINGS'}</div>${rows}`
+  el.classList.toggle('final', !!over)
 }
 
 // The decision-clock line — who the game waits on, honestly: with the
