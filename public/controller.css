@@ -221,6 +221,10 @@ main { display: block; }
   background: var(--panel2); border: 2px solid var(--line); color: var(--ink);
 }
 .chip.sel { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); border-color: var(--accent); }
+/* chips size to their label and wrap it rather than overflow (long names) */
+.chip { max-width: 100%; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+/* sheet rows: a cash input never squeezes its placeholder — it wraps */
+#chrome .sheet .row > input { flex: 1 1 9em; }
 
 /* the spectator countdown tail on waiting banners (someone else's
    decision, honestly clocked only when a clock is armed) */
@@ -334,6 +338,10 @@ main { display: block; }
   font-variant-numeric: tabular-nums;
 }
 #movebar.urgent { background: var(--bad); color: #fff; }
+/* while the bar floats over a sheet, the sheet's scroll end clears it too —
+   the trade composer's Send/Cancel used to sit under the bar */
+#chrome:has(> #movebar) .sheet { padding-bottom: calc(128px + env(safe-area-inset-bottom)); }
+#movebar { overflow-wrap: anywhere; }
 
 /* the bar's landing: the action card pulses once (~600ms) */
 .card.pulse-card { animation: cardPulse 0.6s ease-out; }

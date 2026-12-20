@@ -163,7 +163,7 @@ function composerSheetHTML(v: PlayerView): string {
   return `
       <h3>Propose a trade</h3>
       <label>Trade with</label>
-      <div class="row" data-cp="partners">${composerPartnersRowHTML(v)}</div>
+      <div class="chips" data-cp="partners">${composerPartnersRowHTML(v)}</div>
       <label>You give</label>
       <div class="chips" data-cp="giveChips">${composerChipsHTML(v, I.id, C.giveSpaces, 'give')}</div>
       <div class="row" data-cp="giveRow">
@@ -242,10 +242,10 @@ function deedsSheetHTML(v: PlayerView): string {
   const kindChips = [
     ...GROUP_ORDER.map(
       (g) =>
-        `<button class="chip ${deedFilters.kind === g ? 'sel' : ''}" style="--g:${GROUP_COLORS[g]}" data-act="deedKind" data-args='{"kind":"${g}"}"><span class="dstrip"></span>${GROUP_LABEL[g]}</button>`,
+        `<button class="chip ${deedFilters.kind === g ? 'sel' : ''}" style="--g:${GROUP_COLORS[g]}" data-act="deedKind" data-args='{"kind":"${g}"}'><span class="dstrip"></span>${GROUP_LABEL[g]}</button>`,
     ),
-    `<button class="chip ${deedFilters.kind === 'rail' ? 'sel' : ''}" style="--g:${KIND_COLORS.rail}" data-act="deedKind" data-args='{"kind":"rail"}"><span class="dstrip"></span>Railroads</button>`,
-    `<button class="chip ${deedFilters.kind === 'utility' ? 'sel' : ''}" style="--g:${KIND_COLORS.utility}" data-act="deedKind" data-args='{"kind":"utility"}"><span class="dstrip"></span>Utilities</button>`,
+    `<button class="chip ${deedFilters.kind === 'rail' ? 'sel' : ''}" style="--g:${KIND_COLORS.rail}" data-act="deedKind" data-args='{"kind":"rail"}'><span class="dstrip"></span>Railroads</button>`,
+    `<button class="chip ${deedFilters.kind === 'utility' ? 'sel' : ''}" style="--g:${KIND_COLORS.utility}" data-act="deedKind" data-args='{"kind":"utility"}'><span class="dstrip"></span>Utilities</button>`,
   ].join('')
 
   const matches = Object.keys(v.props)

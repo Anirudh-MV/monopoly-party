@@ -33,8 +33,9 @@
 .deed-row.is-now dt { color: var(--deed-ink); }
 .deed-row.is-now dt::before { content: '> '; }      /* shape cue, not colour alone */
 .deed-note { margin: 0; font-size: 0.87em; color: var(--deed-dim); font-weight: 500; }
-.deed-foot { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--panel2); }
-.deed-foot b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deed-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--panel2); }
+/* the owner's name wraps rather than ellipsizes — a 16-char name stays readable */
+.deed-foot b { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .deed-set { margin-left: auto; letter-spacing: 0.05em; white-space: nowrap; }
 .deed.is-set .deed-set { font-weight: 800; }
 .deed-bank { color: var(--deed-dim); }
@@ -52,13 +53,16 @@
 
 /* ── chip ── */
 .deed--chip {
-  display: inline-flex; align-items: center; gap: 6px; min-height: 36px; max-width: 100%;
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-height: 36px; max-width: 100%;
+  text-align: left;
   padding: 4px 10px 4px 4px; border: 1px solid var(--line); border-radius: 10px;
   background: var(--panel); color: var(--ink); font: inherit; font-size: 14px;
 }
 .deed--chip.sel { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .deed-sw { align-self: stretch; width: 10px; min-height: 26px; border-radius: 6px; background: var(--g); }
-.deed-cn { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* names wrap (never ellipsize): the chip wraps its tags/flag/value onto a
+   second line first, and only a name wider than the whole chip breaks */
+.deed-cn { font-weight: 700; flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .deed-ct { font-size: 11px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim); white-space: nowrap; }
 .deed--chip .deed-pips i { border-color: var(--panel); }
 .deed-mtg {
@@ -66,7 +70,7 @@
   color: var(--bad); border: 1px solid currentColor; border-radius: 6px; padding: 0 5px;
   white-space: nowrap;
 }
-.deed-flag { font-size: 11px; font-weight: 800; color: var(--good); border: 1px solid currentColor; border-radius: 6px; padding: 0 5px; white-space: nowrap; }
+.deed-flag { font-size: 11px; font-weight: 800; color: var(--good); border: 1px solid currentColor; border-radius: 6px; padding: 0 5px; white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 .deed-cv { margin-left: auto; padding-left: 6px; white-space: nowrap; }
 .deed--chip.is-mortgaged { opacity: 0.6; }
 .deed--chip.is-mortgaged .deed-sw { background: repeating-linear-gradient(-45deg, var(--g) 0 3px, var(--panel) 3px 5px); }
