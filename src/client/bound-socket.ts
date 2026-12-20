@@ -85,7 +85,14 @@ export class BoundSocket {
     })
     link.on('disconnect', (info?: { code?: number }) => {
       this.connected = false
-      if (info?.code === NO_ROOM_CLOSE) this.opts.onNoRoom?.()
+      // The room is gone: stop dialing it. Without this the Link
+      // reconnects forever (every phone at a closed/expired room — or a
+      // mistyped code — redialed every ~2.5s), and the phones of one
+      // party share a NAT IP behind the WS handshake rate limit.
+      if (info?.code === NO_ROOM_CLOSE) {
+        this.disconnect()
+        this.opts.onNoRoom?.()
+      }
     })
   }
 

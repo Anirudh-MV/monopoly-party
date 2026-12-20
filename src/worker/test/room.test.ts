@@ -52,6 +52,11 @@ class TestSock {
     return p.then((f) => f.res)
   }
 
+  // Take (and clear) every frame received but not yet consumed.
+  drain(): Frame[] {
+    return this.queue.splice(0)
+  }
+
   next(ev: string): Promise<Record<string, unknown>> {
     return this.waitFor((f) => f.t === 'ev' && f.ev === ev).then((f) => (f.data ?? {}) as Record<string, unknown>)
   }
@@ -476,4 +481,93 @@ test('minted codes carry their game and /lookup answers the agnostic join', asyn
   // a never-minted code misses too
   const never = await codes.fetch(`https://codes/lookup?code=QQQQQ`)
   expect(never.status).toBe(404)
+})
+
+// ── identity mutations are visible to the SAME handler's broadcast ──
+// Regression: the DO read socket identity via deserializeAttachment(),
+// a fresh copy per call, while the runtime mutates it in place and
+// broadcasts in the same handler. A joining phone was still role-less
+// when broadcastLobby ran (no lobby push → stuck on the join screen), a
+// rejoining phone missed its view, and a kicked phone kept its identity.
+const within = <T>(p: Promise<T>, ms = 1500): Promise<T | 'timeout'> =>
+  Promise.race([p, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), ms))])
+
+test('a joining phone gets its own lobby push', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  expect((await tv.send('room:hostJoin', { code, hostToken }))?.ok).toBe(true)
+  const p1 = await dial(code)
+  const j1 = await p1.send('room:join', { code, name: 'Ana', piece: 'A' })
+  expect(j1?.ok).toBe(true)
+  const lobby = await within(p1.next('lobby'))
+  expect(lobby).not.toBe('timeout')
+  const players = (lobby as { players?: Array<{ id?: string }> }).players ?? []
+  expect(players.some((p) => p.id === j1?.playerId)).toBe(true)
+})
+
+test('a rejoining phone gets its view straight away', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  await tv.send('room:hostJoin', { code, hostToken })
+  const p1 = await dial(code)
+  const p2 = await dial(code)
+  const j1 = await p1.send('room:join', { code, name: 'Ana', piece: 'A' })
+  await p2.send('room:join', { code, name: 'Bo', piece: 'B' })
+  expect((await tv.send('game:start'))?.ok).toBe(true)
+  p1.ws.close()
+  const back = await dial(code)
+  const rj = await back.send('room:rejoin', { token: j1?.token ?? '' })
+  expect(rj?.ok).toBe(true)
+  expect(await within(back.next('view'))).not.toBe('timeout')
+})
+
+test('a kicked phone loses its identity and its pushes', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  await tv.send('room:hostJoin', { code, hostToken })
+  const p1 = await dial(code)
+  const p2 = await dial(code)
+  await p1.send('room:join', { code, name: 'Ana', piece: 'A' }) // first seat = party host
+  const j2 = await p2.send('room:join', { code, name: 'Bo', piece: 'B' })
+  expect((await p1.send('room:kick', { playerId: j2?.playerId }))?.ok).toBe(true)
+  expect(await within(p2.next('kicked'))).not.toBe('timeout')
+  await new Promise((r) => setTimeout(r, 200))
+  p2.drain()
+  // a later lobby change must no longer reach the kicked phone
+  expect((await p1.send('room:rename', { name: 'Anabel' }))?.ok).toBe(true)
+  await new Promise((r) => setTimeout(r, 400))
+  expect(p2.drain().filter((f) => f.ev === 'lobby')).toHaveLength(0)
+  // and it can no longer act as the seat it lost
+  const act = await p2.send('room:rename', { name: 'Ghost' })
+  expect(act?.ok).toBe(false)
+})
+
+// ── hibernation wakes keep an empty lobby and a mirror's rank ──
+// Regression: restoreRow validated with minSeats 1, so the first wake of
+// a lobby nobody had joined yet (the TV on its QR screen) wiped the room
+// and the first phone got 4404. And the restore put watchers into
+// hostSockets, handing a mirror screen host powers after any wake.
+test('an empty lobby survives a hibernation wake and still takes joins', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  expect((await tv.send('room:hostJoin', { code, hostToken }))?.ok).toBe(true)
+  await evictDurableObject(stubOf(code))
+  const p = await dial(code)
+  const j = await p.send('room:join', { code, name: 'Ana', piece: 'A' })
+  expect(p.closed).toBeNull()
+  expect(j?.ok).toBe(true)
+})
+
+test('a mirror screen stays view-only after a hibernation wake', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  expect((await tv.send('room:hostJoin', { code, hostToken }))?.ok).toBe(true)
+  const mirror = await dial(code)
+  expect((await mirror.send('room:watch', { code }))?.ok).toBe(true)
+  expect((await mirror.send('room:settings', { turnTimeoutMs: 60_000 }))?.ok).toBe(false)
+  await evictDurableObject(stubOf(code))
+  expect((await mirror.send('room:settings', { turnTimeoutMs: 60_000 }))?.ok).toBe(false)
+  expect((await mirror.send('room:reset'))?.ok).toBe(false)
+  // the real TV keeps its powers through the wake
+  expect((await tv.send('room:settings', { turnTimeoutMs: 60_000 }))?.ok).toBe(true)
 })

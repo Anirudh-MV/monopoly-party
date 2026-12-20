@@ -290,7 +290,7 @@ function render(): void {
 
 function renderShell(): void {
   $app.innerHTML = `
-    <div class="game">
+    <div class="game simgame">
       <div class="boardwrap" id="boardhost"></div>
       <div class="overlay queue" id="queue"></div>
       <div class="overlay ticker" id="ticker"></div>

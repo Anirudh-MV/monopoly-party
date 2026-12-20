@@ -44,14 +44,17 @@ body {
 /* a sheet owns the screen: the body behind it never scrolls */
 body[data-sheet] { overflow: hidden; }
 /* the fixed dock clears the flow: 56px + safe area (landscape shrinks it) */
-#app { max-width: 520px; margin: 0 auto; padding: 10px 12px calc(68px + env(safe-area-inset-bottom)); }
+#app { max-width: 520px; margin: 0 auto; padding: 10px 12px calc(68px + env(safe-area-inset-bottom)); overflow-wrap: break-word; }
 
 /* join + lobby */
 .join { min-height: 90vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; }
-.join h1 { font-size: 26px; text-align: center; }
+.join h1 { font-size: clamp(22px, 7vw, 26px); text-align: center; }
+/* the join card stretches to the column, never wider (align-items:center
+   would size it to its widest child — the grids — and spill at 320px) */
+.join > .card { width: 100%; min-width: 0; }
 label { display: block; color: var(--dim); font-size: 13px; margin: 12px 0 4px; }
 .hint-inline { font-size: 11px; opacity: 0.8; }
-.tokgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 4px; }
+.tokgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 4px; }
 .tok {
   background: var(--panel2); border: 2px solid var(--line); border-radius: 12px;
   display: flex; align-items: center; justify-content: center;
@@ -63,9 +66,9 @@ label { display: block; color: var(--dim); font-size: 13px; margin: 12px 0 4px; 
 .tok.taken { opacity: 0.3; pointer-events: none; }
 
 /* colour swatches */
-.swatchgrid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-top: 4px; }
+.swatchgrid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: clamp(4px, 1.5vw, 8px); margin-top: 4px; padding: 0 4px; }
 .swatch {
-  aspect-ratio: 1 / 1; border-radius: 50%;
+  aspect-ratio: 1 / 1; border-radius: 50%; min-height: 36px; min-width: 0;
   border: 3px solid var(--line); cursor: pointer; padding: 0;
   -webkit-tap-highlight-color: transparent;
 }
@@ -77,8 +80,8 @@ label { display: block; color: var(--dim); font-size: 13px; margin: 12px 0 4px; 
   font-size: 14px; color: var(--dim); margin-bottom: 12px;
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
-.join-summary b { color: var(--ink, #1c2333); }
-.join-summary .tiny { min-height: 30px; font-size: 12px; padding: 2px 8px; margin-left: auto; }
+.join-summary b { color: var(--ink, #1c2333); overflow-wrap: anywhere; min-width: 0; }
+.join-summary .tiny { min-height: 36px; font-size: 12px; padding: 2px 8px; margin-left: auto; }
 #avatarStage {
   height: 210px; margin: 12px 0 4px;
   border-radius: 16px; border: 1px dashed var(--line);
@@ -103,10 +106,12 @@ h1, h2, h3 { margin-bottom: 8px; }
 .good { color: var(--good); }
 .hint { color: var(--dim); font-size: 13px; line-height: 1.45; }
 .playerlist { list-style: none; font-size: 16px; display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
-.playerlist li { display: flex; align-items: center; gap: 8px; min-height: 34px; }
+.playerlist li { display: flex; align-items: center; gap: 8px; min-height: 36px; min-width: 0; }
+.playerlist .pl-name { min-width: 0; overflow-wrap: anywhere; }
+.playerlist .crown, .playerlist .off { flex: none; }
 .playerlist .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
-.playerlist .kickbtn { margin-left: auto; min-height: 30px; font-size: 13px; padding: 2px 10px; color: var(--bad); border-color: #d98080; }
-.playerlist .renamebtn { margin-left: auto; min-height: 30px; font-size: 13px; padding: 2px 10px; color: var(--accent); }
+.playerlist .kickbtn { margin-left: auto; flex: none; min-height: 36px; min-width: 36px; font-size: 13px; padding: 2px 10px; color: var(--bad); border-color: #d98080; }
+.playerlist .renamebtn { margin-left: auto; flex: none; min-height: 36px; min-width: 36px; font-size: 13px; padding: 2px 10px; color: var(--accent); }
 .off { color: var(--bad); font-style: normal; font-size: 0.8em; }
 .crown { color: var(--money-bright); }
 .crowned { color: var(--ink); font-weight: 700; }
@@ -128,6 +133,10 @@ button.disabled, button:disabled { opacity: 0.4; }
 .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .row > button, .row > input { flex: 1; min-width: 0; }
 .row > input { padding: 10px; font-size: 16px; }
+/* main-screen rows: size buttons from their label so a wide one ("$100000",
+   "Pay 10% of worth ($9999)") wraps onto its own line instead of spilling */
+#app .row > button { flex: 1 1 auto; }
+#app button.tiny { min-height: 36px; min-width: 36px; }
 
 /* topbar */
 .topbar {
@@ -137,13 +146,13 @@ button.disabled, button:disabled { opacity: 0.4; }
   padding: 10px 0 8px;
   border-bottom: 1px solid var(--line);
 }
-.topbar .me { font-weight: 800; font-size: 17px; white-space: nowrap; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+.topbar .me { font-weight: 800; font-size: 17px; max-width: 55%; min-width: 0; overflow-wrap: anywhere; line-height: 1.25; }
 .topbar .money { font-size: 26px; font-weight: 800; color: var(--money-bright); margin-left: auto; white-space: nowrap; }
 .topbar .meta { color: var(--dim); font-size: 13px; order: 3; flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* the ☰ is gone: the dock at the bottom carries every tool now */
 
 /* banners */
-.banner { margin: 10px 0 4px; padding: 12px 14px; border-radius: 12px; font-size: 16px; font-weight: 600; }
+.banner { overflow-wrap: anywhere; margin: 10px 0 4px; padding: 12px 14px; border-radius: 12px; font-size: 16px; font-weight: 600; }
 .banner.good { background: color-mix(in srgb, var(--good) 14%, var(--panel)); color: var(--good); border: 1px solid var(--good); }
 .banner.info { background: var(--panel); border: 1px solid var(--line); }
 .banner.debt { background: color-mix(in srgb, var(--bad) 14%, var(--panel)); color: var(--bad); border: 1px solid #d98080; font-size: 18px; }
@@ -160,6 +169,11 @@ button.disabled, button:disabled { opacity: 0.4; }
 
 /* debt banner chip row — the exact amount + the recomputed why */
 .debt-chiprow { display: flex; margin: 6px 0 4px; }
+/* game-critical deed names (portfolio, debt, landed, banners) wrap onto a
+   second line on narrow phones instead of ellipsizing to "North Car…" */
+.prop .deed-cn, .debt-chiprow .deed-cn, .landedstrip .deed-cn, .banner .deed-cn {
+  white-space: normal; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.2;
+}
 
 /* landed strip — the shared deed chip carries the colour, the name and
    the live number; the text line beside it explains who earns what */
@@ -192,7 +206,8 @@ main { display: block; }
   background: var(--panel2); border: 1px solid var(--line); border-radius: 12px;
   padding: 10px; margin: 8px 0;
 }
-.prop .pinfo { flex: 1; min-width: 0; }
+.prop .pinfo { flex: 1 1 150px; min-width: 0; }
+.prop > .deed--chip { min-width: 0; }
 .prop .pearn { color: var(--dim); font-size: 12px; margin-top: 2px; line-height: 1.35; }
 .prop .pearn b { color: var(--good); font-weight: 700; }
 .prop .row { margin-top: 6px; gap: 6px; }
@@ -210,6 +225,10 @@ main { display: block; }
   background: var(--panel2); border: 2px solid var(--line); color: var(--ink);
 }
 .chip.sel { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); border-color: var(--accent); }
+/* chips size to their label and wrap it rather than overflow (long names) */
+.chip { max-width: 100%; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+/* sheet rows: a cash input never squeezes its placeholder — it wraps */
+#chrome .sheet .row > input { flex: 1 1 9em; }
 
 /* the spectator countdown tail on waiting banners (someone else's
    decision, honestly clocked only when a clock is armed) */
@@ -237,7 +256,7 @@ main { display: block; }
 }
 .table-sec .trow.dead { opacity: 0.5; cursor: default; }
 .table-sec .t-top { display: flex; align-items: baseline; gap: 8px; min-height: 30px; }
-.table-sec .t-name { font-weight: 700; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table-sec .t-name { font-weight: 700; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .table-sec .t-cash { font-weight: 800; color: var(--money-bright); white-space: nowrap; }
 .table-sec .t-go { color: var(--dim); font-size: 14px; flex: none; }
 .table-sec .t-deeds { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
@@ -323,6 +342,10 @@ main { display: block; }
   font-variant-numeric: tabular-nums;
 }
 #movebar.urgent { background: var(--bad); color: #fff; }
+/* while the bar floats over a sheet, the sheet's scroll end clears it too —
+   the trade composer's Send/Cancel used to sit under the bar */
+#chrome:has(> #movebar) .sheet { padding-bottom: calc(128px + env(safe-area-inset-bottom)); }
+#movebar { overflow-wrap: anywhere; }
 
 /* the bar's landing: the action card pulses once (~600ms) */
 .card.pulse-card { animation: cardPulse 0.6s ease-out; }

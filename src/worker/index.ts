@@ -136,8 +136,9 @@ export default {
       if (origin) {
         const allowed = new Set<string>()
         if (env.PAGE_HOST) allowed.add(`https://${env.PAGE_HOST}`)
-        const own = new URL(req.url).host
-        allowed.add(`https://${own}`)
+        // this request's own origin (https in production; the plain-http
+        // origin under `wrangler dev`, where a browser was refused 403)
+        allowed.add(url.origin)
         if (!allowed.has(origin)) return new Response('Bad origin', { status: 403 })
       }
       // One tenant today: the monopoly RoomDO is the direct route. The
@@ -154,25 +155,22 @@ export default {
     }
 
     // ── The static site (§10's path map: the root is the game browser,
-    // each game under its own prefix). The rewrite FORWARDS THE QUERY —
-    // WHATWG URL does not inherit it from the base (the live regression
-    // the side channel caught: every QR join link and TV mirror bookmark
-    // landed empty on this host), and html_handling "none" below keeps
-    // the assets layer from 307ing .html → extensionless and mangling
-    // the chain further. The rewrite is internal: the browser's address
-    // bar keeps the original path + query either way. ──
+    // each game under its own prefix). The targets are the EXTENSIONLESS
+    // asset paths on purpose (the incoming branch's fix, kept verbatim in
+    // spirit): the assets binding's default html_handling answers
+    // "/controller.html" with a 307 to "/controller" built from the
+    // REWRITTEN URL — so a .html target loses the query (the live
+    // regression: every QR join link and TV mirror bookmark landed
+    // empty). "/controller" is served 200 in place, the address bar
+    // keeps the original path, and the query is carried along. ──
     const ENTRIES: Record<string, string> = {
-      '/': '/browser.html',
-      '/monopoly': '/host.html',
-      '/monopoly/join': '/controller.html',
-      '/monopoly/simulate': '/sim.html',
+      '/': '/browser',
+      '/monopoly': '/host',
+      '/monopoly/join': '/controller',
+      '/monopoly/simulate': '/sim',
     }
     const entry = ENTRIES[url.pathname]
-    if (entry) {
-      const target = new URL(entry, url)
-      target.search = url.search
-      return env.ASSETS.fetch(new Request(target, req))
-    }
+    if (entry) return env.ASSETS.fetch(new Request(new URL(entry + url.search, url), req))
     return env.ASSETS.fetch(req)
   },
 }

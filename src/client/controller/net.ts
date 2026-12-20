@@ -74,7 +74,10 @@ function rejoinNow(): void {
     if (res.ok) {
       setMyPlayerId(res.playerId ?? getMyPlayerId())
       localStorage.setItem('mp-playerid', getMyPlayerId() ?? '')
-    } else {
+    } else if (res.error !== 'Connection lost') {
+      // only a real refusal clears the seat: a socket that dropped
+      // mid-rejoin (deploy blip, 4426, Wi-Fi) keeps its token and the
+      // next connect retries
       localStorage.removeItem('mp-token')
       localStorage.removeItem('mp-playerid')
       setMyToken(null)

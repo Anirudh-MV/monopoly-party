@@ -291,9 +291,13 @@ function dialAttach(code: string): void {
             localStorage.removeItem('mp-watch')
             setWatcher(false)
           }
-        } else {
+        } else if (res.error !== 'Connection lost') {
           // the room is gone — drop the stale token, land on the start
-          // screen with the explanation
+          // screen with the explanation. A dropped socket is NOT a
+          // refusal: the Link fails pending acks with "Connection lost"
+          // (a 4426 update close, a deploy blip) and the next connect
+          // reclaims the seat — wiping the token there orphaned a live
+          // room.
           localStorage.removeItem(`mp-host-${code}`)
           setRoomInUrl(null)
           landWithStatus('Your last room closed while this screen was away — start a fresh one below.')
@@ -562,11 +566,12 @@ function renderLobby(l: LobbyInfo): void {
   const players = l.players
     .map(
       (p) =>
-        `<li${p.id === l.hostId ? ' class="crowned"' : ''}><span class="dot" style="background:${p.color}"></span><span class="ptoken">${avathumb(p)}</span> ${esc(p.name)}${p.id === l.hostId ? ' <span class="crown">Host</span>' : ''}${p.connected ? '' : '<em class="off">offline</em>'}</li>`,
+        `<li${p.id === l.hostId ? ' class="crowned"' : ''}><span class="dot" style="background:${p.color}"></span><span class="ptoken">${avathumb(p)}</span><span class="pname">${esc(p.name)}</span>${p.id === l.hostId ? '<span class="crown">Host</span>' : ''}${p.connected ? '' : '<em class="off">offline</em>'}</li>`,
     )
     .join('')
   $app.innerHTML = `
-    <div class="lobby">
+    <div class="lobby${l.players.length > 4 ? ' many' : ''}">
+      <div class="lobbyleft">
       <h1>MONOPOLY PARTY</h1>
       <div class="roomcard">
         <div class="code-label">ROOM CODE</div>
@@ -575,6 +580,7 @@ function renderLobby(l: LobbyInfo): void {
         <div class="url">${esc(location.origin)}</div>
         <p class="hint">Scan the QR — or open ${esc(location.host)} on any phone and punch in the code</p>
         <p class="hint">Anyone with this code can join — share it with your table.</p>
+      </div>
       </div>
       <div class="joined">
         <h2>PLAYERS · ${l.players.length}</h2>
@@ -599,7 +605,7 @@ function renderLobby(l: LobbyInfo): void {
     </div>`
   const canvas = document.getElementById('qr') as HTMLCanvasElement | null
   if (canvas && urls[0]) {
-    QRCode.toCanvas(canvas, urls[0], { width: 260, margin: 1 }).catch(() => {})
+    QRCode.toCanvas(canvas, urls[0], { width: 520, margin: 1 }).catch(() => {})
   }
   // pre-warm the exact (model, colour) thumbnails the first game frame
   // will need, while the room is still filling up
@@ -867,6 +873,7 @@ function updateStandings(v: HostView): void {
     })
     .join('')
   el.innerHTML = `<div class="shead">${over ? 'FINAL STANDINGS' : 'HOLDINGS'}</div>${rows}`
+  el.classList.toggle('final', !!over)
 }
 
 // The decision-clock line — who the game waits on, honestly: with the

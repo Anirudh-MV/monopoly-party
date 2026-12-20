@@ -137,6 +137,9 @@ socket.on('lobby', (l: LobbyInfo) => {
 // join screen with the new code (and your name) prefilled; no auto-rejoin,
 // the seat assignment is yours to remake.
 socket.on('room:closed', (p: { code?: string }) => {
+  // stop dialing the dissolved room (the Link would otherwise redial it
+  // after the server's close; the new room is dialed by the join tap)
+  socket.disconnect()
   const code = p.code ?? ''
   const name = getMyName()
   localStorage.removeItem('mp-token')

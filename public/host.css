@@ -590,3 +590,100 @@ button:hover { filter: brightness(1.06); }
   vertical-align: -0.28em;
   user-select: none; pointer-events: none;
 }
+
+/* ── lobby fit: 8 long names + settings + QR must fit one screen at any
+   aspect, with no page scroll. --lu is a vh that also respects width,
+   so a portrait or narrow screen scales the lobby down instead of
+   spilling it sideways. */
+.lobby {
+  --lu: min(1vh, 0.62vw);
+  height: 100vh; box-sizing: border-box; overflow: hidden;
+  padding: 3vh calc(3vw + 13vh) 3vh 3vw; gap: 3vw;
+  align-items: center; justify-content: center;
+}
+.lobbyleft { display: flex; flex-direction: column; align-items: center; gap: calc(2.4 * var(--lu)); min-width: 0; flex: 0 1 auto; max-width: 46vw; }
+.lobby h1 { font-size: calc(6.5 * var(--lu)); line-height: 1.05; overflow-wrap: anywhere; }
+.lobby .roomcard, .lobby .joined { min-width: 0; box-sizing: border-box; padding: calc(3 * var(--lu)) 2.4vw; }
+.lobby .roomcard { max-width: 46vw; }
+.lobby .joined { flex: 0 1 46vw; max-width: 50vw; max-height: 94vh; display: flex; flex-direction: column; align-items: stretch; }
+.lobby .code { font-size: calc(10 * var(--lu)); line-height: 1.1; letter-spacing: 0.12em; }
+.lobby .code-label { font-size: calc(2.7 * var(--lu)); }
+.lobby #qr { width: calc(24 * var(--lu)) !important; height: calc(24 * var(--lu)) !important; margin-top: calc(1 * var(--lu)); }
+.lobby .url { font-size: calc(2.8 * var(--lu)); overflow-wrap: anywhere; }
+.lobby .hint { font-size: calc(2.6 * var(--lu)); margin-top: calc(1.2 * var(--lu)); }
+.lobby .joined h2 { font-size: calc(3.2 * var(--lu)); margin-bottom: calc(1.2 * var(--lu)); }
+.lobby .playerlist { font-size: calc(3.2 * var(--lu)); gap: calc(0.8 * var(--lu)) 1.6vw; margin-bottom: calc(1.8 * var(--lu)); flex: none; }
+.lobby.many .playerlist { font-size: calc(2.8 * var(--lu)); }
+/* five or more seats: two columns, so 8 never pushes the settings off-screen */
+.lobby.many .playerlist { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.lobby .playerlist li { display: flex; align-items: center; gap: 0.3em; min-width: 0; line-height: 1.15; }
+.lobby .playerlist .dot { flex: none; margin-right: 0; }
+.lobby .playerlist .ptoken { flex: none; }
+.lobby .playerlist .pname { min-width: 0; overflow-wrap: anywhere; }
+.lobby .playerlist .crown, .lobby .playerlist .off { flex: none; font-size: 0.7em; }
+.lobby .joined button.big { font-size: calc(3.2 * var(--lu)); padding: calc(1.4 * var(--lu)) 2vw; }
+.lobby .joined label { font-size: calc(2.6 * var(--lu)); margin: calc(1 * var(--lu)) 0 calc(0.4 * var(--lu)) !important; }
+.lobby .joined .chip { font-size: calc(2.5 * var(--lu)); min-height: 0; padding: calc(0.8 * var(--lu)) 1.2vw; }
+.lobby .joined .chips { justify-content: center; }
+/* portrait / square screens: stack the room card over the roster */
+@media (max-aspect-ratio: 1/1) {
+  .lobby { flex-direction: column; --lu: min(0.62vh, 1vw); gap: 2vh; padding: 3vh 3vw; }
+  .lobbyleft, .lobby .roomcard { max-width: 94vw; }
+  .lobbyleft { flex-direction: row; flex-wrap: wrap; justify-content: center; }
+  .lobby .joined { flex: 0 1 auto; max-width: 94vw; width: 94vw; }
+}
+
+/* the turn queue never outgrows the screen: long names ellipsize (.qn;
+   the standings panel and phones carry them in full), the header wraps */
+.overlay.queue { max-width: min(60vh, calc(100vw - 6vh)); box-sizing: border-box; }
+.qhead { overflow-wrap: anywhere; }
+.qc { flex: none; white-space: nowrap; }
+
+/* 16:9 with a full table: the standings panel (left flank, bottom) lists
+   every player with cash, so the queue above it shows now + next 3 —
+   eight queue rows would otherwise run underneath the standings. Centre
+   banners and the ticker keep clear of the flank panels. */
+@media (min-aspect-ratio: 3/2) {
+  .overlay.queue .qitem:nth-child(n+6) { display: none; }
+  .overlay.ticker { max-width: calc(100vw - 2 * (30vw + 5vh)); }
+  .center3d .banner, .center3d .sub { max-width: calc(100vw - 2 * (min(60vh, 34vw) + 5vh)); overflow-wrap: anywhere; box-sizing: border-box; }
+}
+
+/* game over: the final standings (with a worth line per player) own the
+   left flank — the queue steps aside, set dots fold away (the worth line
+   carries deeds + buildings), and the panel never grows past the screen */
+.game:has(.overlay.standings.final) .overlay.queue { display: none; }
+.overlay.standings.final { max-height: calc(100vh - 5.6vh); box-sizing: border-box; overflow: hidden; }
+.overlay.standings.final .sdots, .overlay.standings.final .smarks { display: none; }
+.center3d .winner { max-width: 94vw; overflow-wrap: anywhere; }
+@media (min-aspect-ratio: 3/2) {
+  .center3d .winner { max-width: calc(100vw - 2 * (30vw + 5vh)); }
+}
+.overlay.standings.final .srow { margin: 0.2vh 0; padding-top: 0.3vh; padding-bottom: 0.3vh; }
+.overlay.ticker .t { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+@media (max-aspect-ratio: 1/1) {
+  .overlay.topbar { max-width: calc(100vw - 30vw); box-sizing: border-box; }
+  .overlay.topbar .tb-turn { overflow-wrap: anywhere; min-width: 0; }
+  .overlay.ticker { max-width: 94vw; box-sizing: border-box; }
+}
+
+/* auction: the live sale is the focal point — lift it above the side
+   overlays (queue/holdings) on a solid card so nothing hides the bid,
+   and let long names wrap inside it. */
+.center3d:has(.auction) { z-index: 6; }
+.center3d .auction {
+  display: flex; flex-direction: column; align-items: center; gap: 0.8vh;
+  max-width: min(94vw, 80vh); min-width: 0; box-sizing: border-box;
+  background: color-mix(in srgb, var(--panel) 96%, transparent);
+  border: 1px solid var(--line); border-radius: 1.6vh; box-shadow: var(--shadow);
+  padding: 1.6vh 2.4vh; overflow-wrap: anywhere;
+}
+.center3d .auction .a-bidder, .center3d .auction .a-count { max-width: 100%; }
+
+/* god console: never wider than the screen; long names and chips wrap */
+.godpanel { min-width: 0; box-sizing: border-box; overflow-x: hidden; overflow-wrap: anywhere; }
+.godpanel button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.gp-sec { letter-spacing: 0.12em; }
+@media (max-aspect-ratio: 1/1) {
+  .godpanel { width: min(calc(100vw - 6vh), 62vh); }
+}
