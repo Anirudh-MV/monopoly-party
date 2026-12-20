@@ -491,3 +491,33 @@ test('a kicked phone loses its identity and its pushes', async () => {
   const act = await p2.send('room:rename', { name: 'Ghost' })
   expect(act?.ok).toBe(false)
 })
+
+// ── hibernation wakes keep an empty lobby and a mirror's rank ──
+// Regression: restoreRow validated with minSeats 1, so the first wake of
+// a lobby nobody had joined yet (the TV on its QR screen) wiped the room
+// and the first phone got 4404. And the restore put watchers into
+// hostSockets, handing a mirror screen host powers after any wake.
+test('an empty lobby survives a hibernation wake and still takes joins', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  expect((await tv.send('room:hostJoin', { code, hostToken }))?.ok).toBe(true)
+  await evictDurableObject(stubOf(code))
+  const p = await dial(code)
+  const j = await p.send('room:join', { code, name: 'Ana', piece: 'A' })
+  expect(p.closed).toBeNull()
+  expect(j?.ok).toBe(true)
+})
+
+test('a mirror screen stays view-only after a hibernation wake', async () => {
+  const { code, hostToken } = await mintRoom()
+  const tv = await dial(code)
+  expect((await tv.send('room:hostJoin', { code, hostToken }))?.ok).toBe(true)
+  const mirror = await dial(code)
+  expect((await mirror.send('room:watch', { code }))?.ok).toBe(true)
+  expect((await mirror.send('room:settings', { turnTimeoutMs: 60_000 }))?.ok).toBe(false)
+  await evictDurableObject(stubOf(code))
+  expect((await mirror.send('room:settings', { turnTimeoutMs: 60_000 }))?.ok).toBe(false)
+  expect((await mirror.send('room:reset'))?.ok).toBe(false)
+  // the real TV keeps its powers through the wake
+  expect((await tv.send('room:settings', { turnTimeoutMs: 60_000 }))?.ok).toBe(true)
+})

@@ -356,11 +356,18 @@ export class RoomDO extends DurableObject<Env> {
   private async restoreRow(row: RoomRowV2): Promise<void> {
     // The row was written by this same code, but the restore keeps the
     // cheap defense: validate like a boot restore, wipe on failure (the
-    // quarantine equivalent).
-    const validated = validateSnapshot({ ...row, v: 1 }, { minSeats: 1 })
+    // quarantine equivalent). minSeats 0: a freshly-created lobby (the
+    // TV on the QR screen, nobody joined yet) and a lobby everyone left
+    // are LIVE rooms with zero seats. With minSeats 1 the first
+    // hibernation wake (~10s of quiet — the TV's pings are answered at
+    // the edge and never wake the DO) wiped the room, so the first
+    // phone to join got "No room with that code".
+    const validated = validateSnapshot({ ...row, v: 1 }, { minSeats: 0 })
     if (!validated) {
       await this.ctx.storage.deleteAll()
       this.room = null
+      // a quarantined row must not keep its code claimed forever
+      if (typeof row.code === 'string') await this.releaseCode(row.code)
       return
     }
     const room: Room = {
@@ -408,7 +415,11 @@ export class RoomDO extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const att = this.attOf(ws)
       if (att.code !== room.code) continue
-      if (att.role === 'host' || att.role === 'watcher') room.hostSockets.add(att.sid)
+      // hostSockets holds the TV hosts ONLY (Node parity: a mirror is on
+      // the host channel but never in hostSockets). Adding watchers here
+      // gave every mirror screen host powers after a wake: start,
+      // settings, god, reset.
+      if (att.role === 'host') room.hostSockets.add(att.sid)
       if (att.role === 'player' && att.playerId) {
         const e = room.players.find((p) => p.meta.id === att.playerId)
         if (e) e.socketId = att.sid

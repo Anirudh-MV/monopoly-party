@@ -291,9 +291,13 @@ function dialAttach(code: string): void {
             localStorage.removeItem('mp-watch')
             setWatcher(false)
           }
-        } else {
+        } else if (res.error !== 'Connection lost') {
           // the room is gone — drop the stale token, land on the start
-          // screen with the explanation
+          // screen with the explanation. A dropped socket is NOT a
+          // refusal: the Link fails pending acks with "Connection lost"
+          // (a 4426 update close, a deploy blip) and the next connect
+          // reclaims the seat — wiping the token there orphaned a live
+          // room.
           localStorage.removeItem(`mp-host-${code}`)
           setRoomInUrl(null)
           landWithStatus('Your last room closed while this screen was away — start a fresh one below.')

@@ -146,7 +146,9 @@ export class Link {
         return
       }
       this.connected = true
-      this.attempt = 0
+      // the backoff resets on the first SERVER frame (onmessage), not
+      // here: a server that accepts and then closes (4404) would
+      // otherwise keep the retry delay at its minimum forever
       this.pingTimer = setInterval(() => {
         if (this.ws === ws) ws.send('ping')
       }, this.options.pingMs ?? 30_000)
@@ -160,6 +162,7 @@ export class Link {
     }
     ws.onmessage = (e) => {
       if (this.ws !== ws) return // superseded mid-handshake
+      this.attempt = 0
       if (e.data === 'pong') return
       let m: unknown
       try {
