@@ -13,7 +13,21 @@ import { BoundSocket, makeBrowserSocket, wsUrl } from '../bound-socket.js'
 import { bootReady } from '../boot-config.js'
 import { startUpdater } from '../version-check.js'
 import type { Action } from '../../shared/types.js'
-import { getMyCode, getMyPlayerId, getMyToken, setJoinStage, setJoinStatus, setMyCode, setMyPlayerId, setMyToken, setRejoinPending } from './state.js'
+import {
+  getMyCode,
+  getMyPlayerId,
+  getMyToken,
+  setComposer,
+  setJoinCode,
+  setJoinStage,
+  setJoinStatus,
+  setLobby,
+  setMyCode,
+  setMyPlayerId,
+  setMyToken,
+  setRejoinPending,
+  setView,
+} from './state.js'
 import { toast } from './shared.js'
 import { render } from './screens.js'
 
@@ -82,6 +96,19 @@ function rejoinNow(): void {
       localStorage.removeItem('mp-playerid')
       setMyToken(null)
       setMyPlayerId(null)
+      // The room is alive but this seat is gone (kicked or forfeited
+      // while the phone was away, or the token was retired). Drop the
+      // stale screens too: a kept view/lobby would leave the phone on a
+      // frozen game screen with no seat to act from. Land on the name
+      // stage with this room's code prefilled and say why.
+      const code = getMyCode()
+      setMyCode(null)
+      setView(null)
+      setLobby(null)
+      setComposer(null)
+      setJoinStage('name')
+      if (code) setJoinCode(code)
+      setJoinStatus(res.error ?? 'Your seat in this room is gone — join again with the code.')
     }
     setRejoinPending(false)
     render()
